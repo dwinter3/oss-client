@@ -18,13 +18,10 @@ HEADER = ("## Imported from other harnesses (OpenSubspace)\n"
 def load_records(indir):
     recs = []
     for t in ("memory.fact", "convention"):
-        p = Path(indir) / f"{t}.jsonl"
-        if not p.is_file():
-            continue
-        for ln in p.read_text(encoding="utf-8").splitlines():
+        for p in sorted(Path(indir).glob(f"*/*/{t}/*/*.json.enc")):   # <scope>/<harness>/<type>/<yyyy>/<id>.json.enc
             try:
-                rec = envelope.open_envelope(json.loads(ln))
-            except (ValueError, envelope.EnvelopeError):
+                rec = envelope.open_envelope(json.loads(p.read_text(encoding="utf-8")))
+            except (OSError, ValueError, envelope.EnvelopeError):
                 continue
             if rec.get("type") == t and isinstance(rec.get("payload"), dict):
                 recs.append(rec)

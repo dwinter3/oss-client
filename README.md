@@ -89,7 +89,7 @@ oss hydrate --harness claude|codex --in DIR --workspace DIR [--agent NAME] [--in
 oss hydrate --harness claude|codex --workspace DIR --remove
 ```
 
-**Records** (JSONL, one envelope per line, in `DIR/<type>.jsonl`, plus a counts-only `DIR/summary.json`): `history.turn`, `memory.fact`, `setting`, `decision`, `convention`. Each has a schema version, an id (content hash), harness, source path (home shown as `~`), `created_at`, provenance (agent, session) and a payload. Files are append-only by id, mode 600, in a mode 700 directory. `history.turn` is a summary by default (role, a 280-character excerpt, tool names and counts, file paths touched); `--full` keeps the whole text. Model thinking and tool output are never captured.
+**Records** (one object per record at `DIR/<scope>/<harness>/<type>/<yyyy>/<id>.json.enc`, plus a counts-only `DIR/summary.json`): `history.turn`, `memory.fact`, `setting`, `decision`, `convention`. Each has a schema version, an id (content hash), harness, source path (home shown as `~`), `created_at`, provenance (agent, session) and a payload. Objects are immutable and keyed by content hash (re-running adds only new ones), mode 600, in mode 700 directories. The layout is the planned network-store key minus `tenants/<tenant>/`, so a later push and pull map 1:1. `history.turn` is a summary by default (role, a 280-character excerpt, tool names and counts, file paths touched); `--full` keeps the whole text. Model thinking and tool output are never captured.
 
 **Redaction runs before anything is written or hashed.** AWS access keys, GitHub, OpenAI, Anthropic, Google and Slack tokens, private-key blocks, JWTs, bearer headers, credentials in URLs, and random-looking values next to a key, secret, token or password name become `[REDACTED:type]`. The summary reports counts per type; matched values are never printed or stored.
 
@@ -99,7 +99,7 @@ oss hydrate --harness claude|codex --workspace DIR --remove
 
 **Hydrate** writes `memory.fact` and `convention` records into `<workspace>/CLAUDE.md` (claude) or `<workspace>/AGENTS.md` (codex) inside one block marked `<!-- oss:sync begin ... -->` / `<!-- oss:sync end -->`. Re-running with the same input changes nothing; records from the target's own harness are skipped unless `--include-own`; the newest version of an edited memory wins. Imported text is re-scanned, cannot close the block or add comments, is capped in size, and the block says it carries no authority. With `--agent NAME` the block is recorded in that agent's manifest so `oss leave` removes it; `--remove` removes it by hand. A `.pre-oss` backup is made before the first edit of an existing file.
 
-**Envelope.** Every line is `{"v":1,"alg":"none","id":...,"type":...,"record":{...}}`. `alg` is a pluggable hook: only `none` is implemented now; `aes256gcm+kms` (client-side encryption, server stores ciphertext) is reserved and refused until the key service exists. Nothing captured leaves your machine in this build; `capture` makes no upload.
+**Envelope.** Each object is `{"v":1,"alg":"none","id","type","harness","scope","created_at","record":{...}}`; the routing fields stay in the clear for indexing and only `record` is encrypted once an encrypting alg exists. `alg` is a pluggable hook: only `none` is implemented now; `aes256gcm+kms` (client-side encryption, server stores ciphertext) is reserved and refused until the key service exists. Nothing captured leaves your machine in this build; `capture` makes no upload.
 
 ### What capture reads and hydrate writes
 
@@ -111,7 +111,7 @@ oss hydrate --harness claude|codex --workspace DIR --remove
 | capture claude | `<workspace>/CLAUDE.md`, `<workspace>/.claude/settings.json` (workspace from `--workspace`, or the project's recorded working directory) | read |
 | capture codex | `~/.codex/sessions/**/rollout-*.jsonl`, `~/.codex/AGENTS.md`, `~/.codex/config.toml` (or `$CODEX_HOME`; personal scope only) | read |
 | capture codex | `<workspace>/AGENTS.md` (only with `--workspace`) | read |
-| capture | `--out DIR` (`<type>.jsonl`, `summary.json`) | write |
+| capture | `--out DIR` (`<scope>/<harness>/<type>/<yyyy>/<id>.json.enc`, `summary.json`) | write |
 | hydrate | `--in DIR` | read |
 | hydrate | `<workspace>/CLAUDE.md` or `<workspace>/AGENTS.md` | one marked block |
 
