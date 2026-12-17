@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 
 from .. import files
+from . import etiquette
 
 NAME, WAKE, DEFAULT_SCOPE, SCOPES = "grok", "monitor", "project", ("project", "user")
 
@@ -28,6 +29,7 @@ def body(ctx):
 
 def write(ctx):
     files.toml_block(config_path(ctx), f"{ctx.name}", body(ctx), ctx.manifest, section="mcp_servers.oss")
+    etiquette.write(ctx)
 
 
 def monitor_command(ctx):
@@ -41,4 +43,4 @@ def verify(ctx):
         got = tomllib.loads(p.read_text())["mcp_servers"]["oss"]
     except (OSError, ValueError, KeyError):
         return [("grok config", False, f"{p}: [mcp_servers.oss] missing")]
-    return [("grok config", got.get("command") == ctx.shim, f"{p} [mcp_servers.oss]")]
+    return [("grok config", got.get("command") == ctx.shim, f"{p} [mcp_servers.oss]"), etiquette.check(ctx)]

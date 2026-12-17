@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 
 from .. import files
+from . import etiquette
 
 NAME, WAKE, DEFAULT_SCOPE, SCOPES = "agy", "agentapi", "user", ("user",)
 
@@ -28,6 +29,7 @@ def entry(ctx):
 
 def write(ctx):
     files.json_set(config_path(ctx), ["mcpServers", "oss"], entry(ctx), ctx.manifest, replace=ctx.replace)
+    etiquette.write(ctx)
 
 
 def verify(ctx):
@@ -36,4 +38,4 @@ def verify(ctx):
         got = json.loads(p.read_text())["mcpServers"]["oss"]
     except (OSError, ValueError, KeyError):
         return [("agy config", False, f"{p}: mcpServers.oss missing")]
-    return [("agy config", got == entry(ctx), f"{p} mcpServers.oss")]
+    return [("agy config", got == entry(ctx), f"{p} mcpServers.oss"), etiquette.check(ctx)]

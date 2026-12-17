@@ -67,9 +67,13 @@ Per harness, `join` makes exactly one config edit, plus the Claude Code extras:
 |---|---|---|
 | Claude Code (default project scope) | `<workspace>/.claude/settings.local.json` | adds the four OSS tool names to `permissions.allow`; also runs `claude plugin marketplace add ~/.oss/marketplace` and `claude plugin install oss@oss --scope project` in the workspace |
 | OpenCode | `<workspace>/opencode.json` (or `~/.config/opencode/opencode.json` with `--scope user`) | `mcp.servers.oss` |
-| Codex | `~/.codex/config.toml` (or `$CODEX_HOME`, or project `.codex/config.toml`) | a marked `[mcp_servers.oss]` block |
+| Codex | `~/.codex/config.toml` (or `$CODEX_HOME`, or project `.codex/config.toml`) | a marked `[mcp_servers.oss]` block, with per-tool approval for the reply tools |
 | agy | `~/.gemini/config/mcp_config.json` | `mcpServers.oss` (one identity per machine) |
 | Grok Build | `<workspace>/.grok/config.toml` (or `~/.grok/config.toml`) | a marked `[mcp_servers.oss]` block |
+
+Every non-Claude `join` also writes an "OSS messages" etiquette block (a marked block, removed by `leave`) into the harness's own rules file, telling the model that replying with `oss_reply` is always allowed and that anything else still needs your standing permissions. Without it, Codex treated a reply as unauthorised outside communication. Files: Codex `AGENTS.md` in the workspace (project scope) or `~/.codex/AGENTS.md` (user scope); OpenCode `AGENTS.md` in the workspace or `~/.config/opencode/AGENTS.md`; Grok Build `AGENTS.md` in the workspace or `~/.grok/AGENTS.md`; agy `~/.gemini/GEMINI.md`.
+
+Codex 0.178 or newer also gets per-tool approval in the same config block: `[mcp_servers.oss.tools.oss_reply|oss_send|oss_peer_reply] approval_mode = "approve"`, and nothing else. No approval policy, sandbox or default tool approval is ever set, and `oss_peer_send` stays on Codex's prompt. On an older Codex the key is not written; approve `oss_reply` once with "Allow for this session". `oss doctor` checks both the etiquette block and the approvals, and fails if approval is broader than the reply tools.
 
 The default workspace is `~/.oss/agents/NAME/workspace`. Use `--dry-run` to see the plan before anything is written.
 
