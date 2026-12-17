@@ -437,6 +437,19 @@ class ReplyTests(DaemonBase):
         self.assertEqual(self.d.heartbeat(), [{"name": "bt-codex", "up": True}])
         self.assertEqual(sent, [[{"name": "bt-codex", "up": True}]])
 
+    def test_heartbeat_reports_the_harness_when_known(self):
+        self.d.names = {"ag_codex": "bt-codex"}
+        self.d.adapters["ag_codex"].harness = "codex"
+        sent = []
+        self.api.presence = lambda agents: sent.append(agents) or True
+        self.assertEqual(self.d.heartbeat(), [{"name": "bt-codex", "up": True, "harness": "codex"}])
+
+    def test_harness_label_is_the_explicit_one_else_the_adapter_and_always_plain(self):
+        self.assertEqual(b.harness_of({"adapter": "codex", "thread": "t"}), "codex")
+        self.assertEqual(b.harness_of({"adapter": "claude", "harness": "Grok", "inbox": "x"}), "grok")
+        for bad in ("bad label", "x" * 30, "a/b", "<script>"):
+            self.assertEqual(b.harness_of({"adapter": "claude", "harness": bad}), "")
+
     def test_envelope_first_line_is_human_readable_and_tag_is_line_two(self):
         e = b.envelope({"id": "m0000150", "from": "oss-lead", "to": "bt-oss-claude",
                         "message": "\n  \nObserver UX test\nPlease reply"}, "tool")

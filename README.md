@@ -140,3 +140,10 @@ tests/              unit tests (python -m unittest discover -s tests)
 ```
 
 See docs/SPIKE-CLAUDE-CHANNEL.md and docs/AGY-ADAPTER.md.
+
+## Harness label in presence
+
+Each presence heartbeat now carries `"harness"` per agent: the agent spec's optional `"harness"` field (for a harness that runs
+behind another adapter, for example Grok through the `claude` adapter: `{"adapter": "claude", "harness": "grok", ...}`), else the
+adapter kind (`claude`, `codex`, `opencode`, `agy`). Only a plain label (`[a-z0-9._-]`, up to 24 characters) is sent. The hub
+stores it and the console shows it; an older hub ignores the field.

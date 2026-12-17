@@ -754,9 +754,20 @@ class AgyAgent:
         return False
 
 
+HARNESS_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,23}$")
+
+
+def harness_of(spec):
+    """The harness label reported to the hub: the spec's explicit `harness` (for a harness that runs behind another
+    adapter, e.g. grok through the claude adapter), else the adapter kind. Empty when neither is a plain label."""
+    h = str(spec.get("harness") or spec.get("adapter") or "").strip().lower()
+    return h if HARNESS_RE.match(h) else ""
+
+
 def build_adapter(spec):
     a = _build_adapter(spec)
     a.reply = spec.get("reply")   # "tool" (MCP oss_reply) or a command; default: the daemon's reply_command
+    a.harness = harness_of(spec)
     return a
 
 
@@ -1128,7 +1139,10 @@ class Daemon:
                 up = bool(adapter.available())
             except Exception:  # noqa: BLE001
                 up = False
-            agents.append({"name": name, "up": up})
+            row = {"name": name, "up": up}
+            if getattr(adapter, "harness", ""):
+                row["harness"] = adapter.harness
+            agents.append(row)
         if agents:
             self.api.presence(agents)
         return agents
