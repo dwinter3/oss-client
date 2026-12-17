@@ -392,6 +392,60 @@ def cmd_hydrate(a):
     return 0
 
 
+# --------------------------------------------------------------------------- push / pull (encrypted network store)
+
+def store_client(a):
+    """Service address, credential and tenant come from the daemon config (store_api, store_key_file or hub_key_file,
+    store_agent_id, tenant), with flags and OSS_STORE_API overriding. Nothing about the service is baked in here."""
+    from .sync import store
+    cfg = {}
+    try:
+        cfg = json.loads(paths.daemon_config_path(getattr(a, "daemon_config", None)).read_text())
+    except (SystemExit, OSError, ValueError):
+        if not (a.api or os.environ.get("OSS_STORE_API")):
+            raise SystemExit("oss: no daemon config with store_api; pass --daemon-config (or --api and --key-file)")
+    api = a.api or os.environ.get("OSS_STORE_API") or cfg.get("store_api")
+    keyfile = a.key_file or cfg.get("store_key_file") or cfg.get("hub_key_file")
+    if not api or not keyfile:
+        raise SystemExit("oss: the daemon config needs store_api and a key (store_key_file or hub_key_file)")
+    try:
+        cred = Path(os.path.expanduser(keyfile)).read_text().strip()
+    except OSError:
+        raise SystemExit("oss: cannot read the store key file")
+    tenant = a.tenant or cfg.get("tenant")
+    return store.StoreClient(api, cred, a.agent_id or cfg.get("store_agent_id")), tenant
+
+
+def cmd_push(a):
+    from .sync import store
+    client, tenant = store_client(a)
+    indir = a.indir or str(paths.home() / "context")
+    say(f"oss push: local scope {a.from_scope!r} in {indir} -> registry scope {a.scope} (encrypted on this machine)")
+    try:
+        r = store.push(client, a.scope, indir, tenant, a.from_scope, say=say)
+    except (ValueError, store.StoreError) as e:
+        raise SystemExit(f"oss: {e}")
+    say(f"oss push: {r['pushed']} uploaded, {r['already_stored']} already stored, {r['scanned']} scanned"
+        + (f", {r['skipped_invalid']} skipped as invalid" if r["skipped_invalid"] else "")
+        + (f", {r['refused_plaintext']} REFUSED as plaintext" if r["refused_plaintext"] else ""))
+    for f in r["failed"][:20]:
+        err(f"  failed: {f}")
+    return 1 if r["failed"] or r["refused_plaintext"] else 0
+
+
+def cmd_pull(a):
+    from .sync import store
+    client, tenant = store_client(a)
+    try:
+        r = store.pull(client, a.scope, a.out, tenant, type=a.type, since=a.since, say=say)
+    except (ValueError, store.StoreError) as e:
+        raise SystemExit(f"oss: {e}")
+    say(f"oss pull: {r['written']} written, {r['already_local']} already local, {r['listed']} listed -> {a.out}/{a.scope}")
+    for f in r["failed"][:20]:
+        err(f"  failed: {f}")
+    return 1 if r["failed"] else 0
+
+
 # --------------------------------------------------------------------------- update
 
 def cmd_update(a):
@@ -443,7 +497,7 @@ def main(argv=None):
     cp.add_argument("--agent", help="agent name recorded in provenance (default: the harness name)")
     cp.add_argument("--project", action="append", help="claude: project dir name or workspace path (repeatable; default all)")
     cp.add_argument("--workspace", help="project directory whose CLAUDE.md / AGENTS.md / project settings to read")
-    cp.add_argument("--alg", default="none", help="envelope algorithm (only 'none' in this build)")
+    cp.add_argument("--alg", default="none", help="envelope algorithm; capture writes local 'none' objects, `oss push` encrypts them as it uploads")
     cp.add_argument("--user-home", help=argparse.SUPPRESS)
     cp.set_defaults(fn=cmd_capture)
     hy = sub.add_parser("hydrate", help="write captured facts and conventions into CLAUDE.md or AGENTS.md in a marked block")
@@ -454,6 +508,25 @@ def main(argv=None):
     hy.add_argument("--include-own", action="store_true", help="also import records captured from this same harness")
     hy.add_argument("--remove", action="store_true", help="remove the block instead")
     hy.set_defaults(fn=cmd_hydrate)
+    for name, helptext in (("push", "encrypt local captured objects on this machine and upload them to the network store"),
+                           ("pull", "download, verify and decrypt a scope from the network store into a capture-style tree")):
+        sp = sub.add_parser(name, help=helptext)
+        sp.add_argument("--scope", required=True, help="registry scope id (team_..., ent_... or grp_...)")
+        sp.add_argument("--tenant", help="service tenant (default: tenant in the daemon config)")
+        sp.add_argument("--daemon-config", help="the daemon's bridged.json (store_api, store_key_file, tenant)")
+        sp.add_argument("--api", help=argparse.SUPPRESS)
+        sp.add_argument("--key-file", help="file holding the credential (default: the daemon config's store_key_file or hub_key_file)")
+        sp.add_argument("--agent-id", help="agent id to present with a hub key (default: store_agent_id in the daemon config)")
+        if name == "push":
+            sp.add_argument("--in", dest="indir", help="directory written by `oss capture` (default ~/.oss/context)")
+            sp.add_argument("--from", dest="from_scope", default="personal",
+                            help="which local capture scope to push into --scope (default: personal)")
+            sp.set_defaults(fn=cmd_push)
+        else:
+            sp.add_argument("--out", required=True, help="directory to write <scope>/<harness>/<type>/<yyyy>/<id>.json.enc into")
+            sp.add_argument("--type", help="only this record type")
+            sp.add_argument("--since", help="only records created at or after this ISO time")
+            sp.set_defaults(fn=cmd_pull)
     u = sub.add_parser("update", help="install a new signed release, flip the stable symlinks, roll back on failure")
     u.add_argument("--from", dest="source", help="a local wheel; default: latest GitHub release of --repo")
     u.add_argument("--repo", default="dwinter3/oss-client")
