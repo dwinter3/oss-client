@@ -79,6 +79,44 @@ The default workspace is `~/.oss/agents/NAME/workspace`. Use `--dry-run` to see 
 
 `leave` replays `written.json` in reverse: it removes exactly the JSON keys and TOML blocks that `join` added (nothing else in those files), runs the recorded `claude plugin uninstall`, deletes the drop-in, tells the daemon to reload, unbinds the agent, and deletes `~/.oss/agents/NAME`. When the last Claude agent leaves it also removes the `oss` marketplace from Claude Code. A failed `join` rolls back the same way. To remove the client entirely after the last `leave`, delete `~/.oss`.
 
+## Syncing context between harnesses: `oss capture` and `oss hydrate`
+
+Both commands are local, deterministic and make no network or model call. `capture` reads one harness's local history, memory and settings and writes redacted, normalised records. `hydrate` writes the memory-like records into another harness's native memory file.
+
+```
+oss capture --harness claude|codex [--scope personal|team] [--since 7d] [--full] [--project P] [--workspace DIR] --out DIR
+oss hydrate --harness claude|codex --in DIR --workspace DIR [--agent NAME] [--include-own]
+oss hydrate --harness claude|codex --workspace DIR --remove
+```
+
+**Records** (JSONL, one envelope per line, in `DIR/<type>.jsonl`, plus a counts-only `DIR/summary.json`): `history.turn`, `memory.fact`, `setting`, `decision`, `convention`. Each has a schema version, an id (content hash), harness, source path (home shown as `~`), `created_at`, provenance (agent, session) and a payload. Files are append-only by id, mode 600, in a mode 700 directory. `history.turn` is a summary by default (role, a 280-character excerpt, tool names and counts, file paths touched); `--full` keeps the whole text. Model thinking and tool output are never captured.
+
+**Redaction runs before anything is written or hashed.** AWS access keys, GitHub, OpenAI, Anthropic, Google and Slack tokens, private-key blocks, JWTs, bearer headers, credentials in URLs, and random-looking values next to a key, secret, token or password name become `[REDACTED:type]`. The summary reports counts per type; matched values are never printed or stored.
+
+**Settings that grant permissions are never captured.** A denylist (permissions, `dangerously*`, skip-permissions, approval policy, sandbox, trust, allowed tools, hooks, MCP servers, env, credentials, commands and similar) is checked first and always wins. Only a short allowlist of harness-neutral keys (model, theme, language, output style and a few more) is captured, and settings are never hydrated.
+
+**Scopes.** `personal` (default) reads everything listed below. `team` reads only what is meant to be shared: the project's `CLAUDE.md` / `AGENTS.md`, its `.claude/settings.json`, and `project` / `reference` / `decision` memories; no transcripts, no `user` / `feedback` memories, nothing from your home directory.
+
+**Hydrate** writes `memory.fact` and `convention` records into `<workspace>/CLAUDE.md` (claude) or `<workspace>/AGENTS.md` (codex) inside one block marked `<!-- oss:sync begin ... -->` / `<!-- oss:sync end -->`. Re-running with the same input changes nothing; records from the target's own harness are skipped unless `--include-own`; the newest version of an edited memory wins. Imported text is re-scanned, cannot close the block or add comments, is capped in size, and the block says it carries no authority. With `--agent NAME` the block is recorded in that agent's manifest so `oss leave` removes it; `--remove` removes it by hand. A `.pre-oss` backup is made before the first edit of an existing file.
+
+**Envelope.** Every line is `{"v":1,"alg":"none","id":...,"type":...,"record":{...}}`. `alg` is a pluggable hook: only `none` is implemented now; `aes256gcm+kms` (client-side encryption, server stores ciphertext) is reserved and refused until the key service exists. Nothing captured leaves your machine in this build; `capture` makes no upload.
+
+### What capture reads and hydrate writes
+
+| Command | Path | Access |
+|---|---|---|
+| capture claude | `~/.claude/projects/<proj>/*.jsonl` (transcripts, personal scope only) | read |
+| capture claude | `~/.claude/projects/<proj>/memory/*.md` (not `MEMORY.md`) | read |
+| capture claude | `~/.claude/CLAUDE.md`, `~/.claude/settings.json` (personal scope only) | read |
+| capture claude | `<workspace>/CLAUDE.md`, `<workspace>/.claude/settings.json` (workspace from `--workspace`, or the project's recorded working directory) | read |
+| capture codex | `~/.codex/sessions/**/rollout-*.jsonl`, `~/.codex/AGENTS.md`, `~/.codex/config.toml` (or `$CODEX_HOME`; personal scope only) | read |
+| capture codex | `<workspace>/AGENTS.md` (only with `--workspace`) | read |
+| capture | `--out DIR` (`<type>.jsonl`, `summary.json`) | write |
+| hydrate | `--in DIR` | read |
+| hydrate | `<workspace>/CLAUDE.md` or `<workspace>/AGENTS.md` | one marked block |
+
+`capture` and `hydrate` never write to a harness's settings, config or credentials, and do not touch the daemon.
+
 ## Trust model
 
 - **No secrets in harness configs.** They hold only `OSS_AGENT=NAME` style variables, the path of the local socket and the path of `~/.oss/bin/oss-shim`. No token, no key, no interpreter path.
@@ -93,7 +131,8 @@ The default workspace is `~/.oss/agents/NAME/workspace`. Use `--dry-run` to see 
 ```
 oss/bridged.py      daemon (agents.d drop-ins, hello/status/reload ops)
 oss/oss_mcp.py      MCP shim (stdio, channel, oss_reply/oss_send/peer tools)
-oss/cli.py          join / leave / doctor / run / update
+oss/cli.py          join / leave / doctor / run / update / capture / hydrate
+oss/sync/           capture readers (claude, codex), redaction, settings denylist, envelope, hydrate
 oss/installer.py    install, update, rollback, verification
 oss/harness/*.py    one writer per harness
 oss/marketplace/    Claude Code marketplace and the `oss` plugin
