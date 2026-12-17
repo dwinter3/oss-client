@@ -1,7 +1,8 @@
 """`oss capture`: read a harness's local state, redact secrets, normalise to records, write envelopes as JSONL.
 
-Output under --out: one file per record type (<type>.jsonl, one envelope per line, append-only by record id) and
-summary.json (counts only). Nothing is written before redaction; matched secret values are never printed."""
+Output under --out: one object per record at <scope>/<harness>/<type>/<yyyy>/<id>.json.enc (the envelope as JSON),
+the same key layout the network store uses minus tenants/<tenant>/, so push and pull map 1:1; plus summary.json (counts only).
+Objects are immutable and keyed by content hash, so re-running never rewrites or duplicates one. Nothing is written before redaction; matched secret values are never printed."""
 import hashlib, json, os
 from collections import Counter
 from pathlib import Path
@@ -19,6 +20,14 @@ def record_id(rtype, harness, source, line, payload):
     return hashlib.sha256(blob.encode()).hexdigest()[:32]
 
 
+def _private_dirs(root, leaf):
+    cur = root
+    for part in leaf.relative_to(root).parts:
+        cur = cur / part
+        if not cur.exists():
+            cur.mkdir(mode=0o700)
+
+
 def build(item, harness, agent, red, full):
     rtype, source, line, created, session, payload = item
     payload = red.clean(payload)          # redact first, so truncation can never leave half a secret
@@ -33,19 +42,6 @@ def build(item, harness, agent, red, full):
             "provenance": {"agent": agent or harness, "session": session}, "payload": payload}
 
 
-def _existing(path):
-    ids = {}
-    try:
-        for ln in Path(path).read_text(encoding="utf-8").splitlines():
-            try:
-                ids[json.loads(ln)["id"]] = ln
-            except (ValueError, KeyError):
-                continue
-    except OSError:
-        pass
-    return ids
-
-
 def capture(harness, out, user_home=None, scope="personal", since=None, full=False, agent=None, projects=None,
             workspace=None, alg="none"):
     home = Path(user_home or os.path.expanduser("~"))
@@ -57,25 +53,26 @@ def capture(harness, out, user_home=None, scope="personal", since=None, full=Fal
         items = codex_src.read(home, scope, full, workspace, stats)
     else:
         raise ValueError(f"capture supports claude and codex in this build, not {harness!r}")
-    new = {t: {} for t in RECORD_TYPES}
+    out = Path(out)
+    out.mkdir(parents=True, mode=0o700, exist_ok=True)
+    added, total, seen = Counter(), Counter(), set()
     for item in items:
         if cutoff and (item[3] or "") < cutoff:
             stats["skipped_since"] += 1
             continue
         rec = build(item, harness, agent, red, full)
-        env = envelope.seal(rec, alg)
-        new[rec["type"]][rec["id"]] = json.dumps(env, ensure_ascii=False, sort_keys=True)
-    out = Path(out)
-    out.mkdir(parents=True, mode=0o700, exist_ok=True)
-    counts, added = {}, {}
-    for rtype, recs in new.items():
-        path = out / f"{rtype}.jsonl"
-        have = _existing(path)
-        added[rtype] = len([i for i in recs if i not in have])
-        have.update(recs)
-        counts[rtype] = len(have)
-        if recs:
-            files.atomic_write(path, "".join(have[i] + "\n" for i in sorted(have)), 0o600)
+        env = envelope.seal(rec, alg, scope=scope)
+        path = out / envelope.object_key(env)
+        if (rec["id"], scope) in seen:
+            continue
+        seen.add((rec["id"], scope))
+        total[rec["type"]] += 1
+        if not path.exists():
+            _private_dirs(out, path.parent)
+            files.atomic_write(path, json.dumps(env, ensure_ascii=False, sort_keys=True) + "\n", 0o600)
+            added[rec["type"]] += 1
+    counts = {t: total[t] for t in RECORD_TYPES}
+    added = {t: added[t] for t in RECORD_TYPES}
     summary = {"schema": SCHEMA_VERSION, "harness": harness, "scope": scope, "alg": alg, "full": bool(full),
                "since": cutoff, "records_added": added, "records_total": counts,
                "redactions": red.summary(), "settings_denied": stats["settings_denied"],

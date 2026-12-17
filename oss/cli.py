@@ -436,7 +436,7 @@ def main(argv=None):
     r.set_defaults(fn=cmd_run)
     cp = sub.add_parser("capture", help="read a harness's local history, memory and settings into redacted JSONL records")
     cp.add_argument("--harness", required=True, choices=["claude", "codex"])
-    cp.add_argument("--out", required=True, help="directory for <type>.jsonl and summary.json")
+    cp.add_argument("--out", required=True, help="directory for <scope>/<harness>/<type>/<yyyy>/<id>.json.enc objects and summary.json")
     cp.add_argument("--scope", choices=["personal", "team"], default="personal")
     cp.add_argument("--since", help="only newer than this: 7d, 12h, a date or an ISO time")
     cp.add_argument("--full", action="store_true", help="keep full turn text (default: short excerpt, tool names, file refs)")
