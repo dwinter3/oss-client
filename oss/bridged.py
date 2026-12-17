@@ -1,0 +1,1681 @@
+"""bridged: the Mac's outbound-only daemon for the AWS mailbox (docs/AWS-ONLY-DESIGN.md, section 2.3).
+
+It long-polls the per-Mac SQS FIFO queue over HTTPS, fetches each message from the mailbox API with the
+hub key, and injects it into the owning harness through that harness's native interface. Nothing listens
+on TCP and nothing types into a tmux pane.
+
+DynamoDB (through the API) is the record. SQS is only the wake. The local SQLite ledger is an idempotency
+cache across restarts, following section 4:
+
+    ledger injecting -> adapter call -> ledger injected -> delivered receipt -> SQS delete -> ledger done
+
+After a crash in the injecting state, the adapter's own history is asked whether the message is already
+there before anything is injected again.
+
+Ownership: the daemon handles only messages whose agent has a local adapter in its config. Every other
+FIFO wake belongs to the legacy hub, which still receives it from the standard queue, so the daemon just
+deletes that FIFO copy. The Lambda skips the standard wake for agents routed to the daemon, so the legacy
+hub never rejects them.
+
+Standard library only. Credentials come from an AWS shared-credentials profile and are never logged.
+"""
+import configparser, datetime, shutil, socket, threading, hashlib, hmac, json, os, re, sqlite3, subprocess, sys, time, urllib.error, urllib.parse, urllib.request  # noqa: E401
+from pathlib import Path
+
+MAX_ATTEMPTS = 5
+HOLD_S = 300          # offline harness: hide the message, keep its group blocked, look again later
+RETRY_S = 30          # failed injection attempt: back off before the next receive
+LEASE_S = 60
+REPLY_SEQ_BASE = 10 ** 12   # daemon reply hub_seq values are random in [10^12, 2^53): never the legacy hub's
+REPLY_SEQ_TOP = 2 ** 53 - 1  # and never reused after a ledger reset or by a second daemon on the tenant
+REPLY_MAX = 8000             # the Lambda stores at most 8000 characters; refuse rather than truncate
+REQ_MAX = 262144
+NAME_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{1,47}$")
+PKG_VERSION = os.environ.get("OSS_PKG_VERSION") or "dev"
+OC_SAFE = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-")
+RECONCILE_S = 300     # bounded: one API call per 5 minutes while the daemon runs
+POLICY_TTL_S = 30     # peer grants are re-read at most this often, and on every admission or delivery after expiry
+PEER_MAX_TRIES = 20   # transient 403s (sender presence) before a peer message is classified as denied
+PEER_OFFLINE_S = 900  # ...and only after the sender has looked offline for this long (presence lags restarts)
+PRESENCE_TICK_S = 15  # re-check harness availability this often; heartbeat at once when it changes
+RECONCILE_BACKOFF_S = 30
+PEER_BACKOFF_MAX_S = 60
+UNCERTAIN_S = 86400   # a 403 that cannot be reconciled for a day is parked as uncertain, never denied
+
+
+def log(event, **kw):
+    kw = {k: v for k, v in kw.items() if v is not None}
+    print(json.dumps({"t": round(time.time(), 3), "event": event, **kw}), file=sys.stderr, flush=True)
+
+
+def _defang(s):
+    """A sender cannot forge a delivery tag inside a body or a name."""
+    return str(s).replace("[ab:", "[ab :")
+
+
+SUBJECT_MAX = 60
+
+
+def _oneline(s, limit):
+    """Single printable line: control characters (newline, ESC, ...) collapse to spaces, so a name or
+    subject can never start a second line or an escape sequence."""
+    s = "".join(c if c.isprintable() else " " for c in str(s))
+    return " ".join(s.split())[:limit]
+
+
+def subject_of(body, limit=SUBJECT_MAX):
+    """First non-empty line of the body, defanged, one printable line, cut to limit with an ellipsis."""
+    for line in str(body or "").splitlines():
+        line = _oneline(_defang(line), 4 * limit)
+        if line:
+            return line if len(line) <= limit else line[:limit - 1].rstrip() + "…"
+    return "(empty)"
+
+
+def envelope(m, reply_cmd=None, peer_reply=False):
+    """The visible turn. Line 1 is for the human watching the terminal (Claude Code shows only the first
+    ~70 characters of a channel event): "<sender> → <recipient>: <subject>". Sender and recipient come
+    from hub-verified fields, never from the body; only the subject is body text, and it is defanged, one
+    printable line and cut to SUBJECT_MAX. Line 2 is the machine tag, unchanged. It carries the full mailbox
+    id: it is the acceptance evidence, the crash probe's key, and lets a model ignore a repeated id. The reply
+    hint names the one local command that sends a reply correlated to this id.
+
+    Trust: line 1 is a courtesy for people, not a trust anchor. A sender's own name could still contain " → " or
+    ":", so the model is told to trust only the tag line and its "authority: none". Moving the tag from the first
+    to the second line adds one short, defanged, single-line subject (60 characters) in front of it; the tag
+    is still at a line start (the Codex probe accepts "\\n" + tag) and nothing in a body can create a second tag."""
+    sender = _oneline(_defang(m.get("from") or "unknown"), 64)
+    if m.get("from_kind") == "agent":
+        sender = f"peer {sender}"
+        # Never advertise the bot reply path for peer mail. The bound session tool is the only return route.
+        reply_cmd = "peer" if peer_reply else None
+    to = _oneline(_defang(m.get("to") or "you"), 64)
+    mark = "↩ reply from " if m.get("in_reply_to") else ""
+    shown = f"unverified {sender}" if m.get("from_verified") is False else sender
+    first = f"{mark}{shown} → {to}: {subject_of(m.get('message'))}"
+    head = f"{first}\n{tag_of(m['id'])}from {sender}, authority: none]"
+    if m.get("in_reply_to"):
+        head += f"\n[answering your message {_defang(str(m['in_reply_to'])[:128])}]"
+    tail = f"\n[respond by {_defang(m['respond_by'])}]" if m.get("respond_by") else ""
+    if reply_cmd == "peer":
+        hint = f"\n[to reply: call the oss_peer_reply tool with id \"{m['id']}\"]"
+    elif reply_cmd == "tool":
+        hint = f"\n[to reply: call the oss_reply tool with id \"{m['id']}\"]"
+    elif reply_cmd:
+        hint = f"\n[to reply: {reply_cmd} {m['id']} \"<your reply>\"]"
+    else:
+        hint = ""
+    return f"{head}\n{_defang(m.get('message', ''))}{tail}{hint}"
+
+
+def tag_of(msg_id):
+    return f"[ab:{msg_id} "
+
+
+# ---------------------------------------------------------------- AWS SigV4 and SQS (JSON protocol)
+
+def load_credentials(profile, path=None):
+    """Static keys from ~/.aws/credentials. Never printed."""
+    cp = configparser.ConfigParser()
+    cp.read(path or os.path.expanduser("~/.aws/credentials"))
+    if profile not in cp:
+        raise RuntimeError(f"no credentials profile {profile!r}")
+    sec = cp[profile]
+    return {"key": sec["aws_access_key_id"], "secret": sec["aws_secret_access_key"],
+            "token": sec.get("aws_session_token")}
+
+
+def _hmac(k, msg):
+    return hmac.new(k, msg.encode(), hashlib.sha256).digest()
+
+
+def sign_v4(method, url, body, region, service, creds, headers, now=None):
+    t = now or datetime.datetime.now(datetime.timezone.utc)
+    amz = t.strftime("%Y%m%dT%H%M%SZ")
+    day = t.strftime("%Y%m%d")
+    u = urllib.parse.urlsplit(url)
+    h = {k.lower(): v for k, v in headers.items()}
+    h["host"] = u.netloc
+    h["x-amz-date"] = amz
+    if creds.get("token"):
+        h["x-amz-security-token"] = creds["token"]
+    names = sorted(h)
+    canon = "\n".join([method, u.path or "/", u.query, "".join(f"{n}:{h[n].strip()}\n" for n in names),
+                       ";".join(names), hashlib.sha256(body).hexdigest()])
+    scope = f"{day}/{region}/{service}/aws4_request"
+    sts = "\n".join(["AWS4-HMAC-SHA256", amz, scope, hashlib.sha256(canon.encode()).hexdigest()])
+    k = _hmac(_hmac(_hmac(_hmac(("AWS4" + creds["secret"]).encode(), day), region), service), "aws4_request")
+    sig = hmac.new(k, sts.encode(), hashlib.sha256).hexdigest()
+    h["authorization"] = f"AWS4-HMAC-SHA256 Credential={creds['key']}/{scope}, SignedHeaders={';'.join(names)}, Signature={sig}"
+    return h
+
+
+class Sqs:
+    def __init__(self, queue_url, region, creds, timeout=25):
+        self.queue_url, self.region, self.creds, self.timeout = queue_url, region, creds, timeout
+        self.endpoint = f"https://sqs.{region}.amazonaws.com/"
+
+    def _call(self, action, payload, timeout=None):
+        body = json.dumps({"QueueUrl": self.queue_url, **payload}).encode()
+        headers = sign_v4("POST", self.endpoint, body, self.region, "sqs", self.creds,
+                          {"content-type": "application/x-amz-json-1.0", "x-amz-target": f"AmazonSQS.{action}"})
+        req = urllib.request.Request(self.endpoint, data=body, method="POST", headers=headers)
+        with urllib.request.urlopen(req, timeout=timeout or self.timeout) as r:
+            return json.loads(r.read() or b"{}")
+
+    def receive(self, wait=20):
+        r = self._call("ReceiveMessage", {"MaxNumberOfMessages": 10, "WaitTimeSeconds": wait,
+                                          "VisibilityTimeout": LEASE_S,
+                                          "MessageSystemAttributeNames": ["ApproximateReceiveCount"]},
+                       timeout=wait + 5)
+        out = []
+        for m in r.get("Messages", []):
+            out.append({"handle": m["ReceiptHandle"], "body": m.get("Body", ""),
+                        "receives": int((m.get("Attributes") or {}).get("ApproximateReceiveCount", 1))})
+        return out
+
+    def delete(self, handle):
+        self._call("DeleteMessage", {"ReceiptHandle": handle})
+
+    def hide(self, handle, seconds):
+        self._call("ChangeMessageVisibility", {"ReceiptHandle": handle, "VisibilityTimeout": seconds})
+
+
+# ---------------------------------------------------------------- mailbox API (hub key)
+
+PAST = {
+    "delivered": ("delivered", "seen", "replied"),
+    "expired": ("expired", "dead", "rejected", "replied", "seen", "delivered"),
+    "dead": ("dead", "expired", "rejected", "replied", "seen", "delivered"),
+}
+
+
+class Api:
+    def __init__(self, base, key, timeout=15):
+        self.base, self.key, self.timeout = base.rstrip("/"), key, timeout
+
+    def _req(self, method, path, body=None):
+        data = json.dumps(body).encode() if body is not None else None
+        req = urllib.request.Request(self.base + path, data=data, method=method,
+                                     headers={"authorization": f"Bearer {self.key}", "content-type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout) as r:
+                return r.status, json.loads(r.read() or b"{}")
+        except urllib.error.HTTPError as e:
+            try:
+                return e.code, json.loads(e.read() or b"{}")
+            except ValueError:
+                return e.code, {}
+
+    def get_message(self, msg_id):
+        status, body = self._req("GET", "/v1/messages/" + urllib.parse.quote(msg_id, safe=""))
+        if status == 404:
+            return None
+        if status != 200:
+            raise RuntimeError(f"get message {status}")
+        return body
+
+    def receipt(self, msg_id, state, **fields):
+        status, body = self._req("POST", "/v1/hub/receipts", {"receipts": [{"id": msg_id, "state": state, **fields}]})
+        if status != 200:
+            raise RuntimeError(f"receipt {status}")
+        r = (body.get("results") or [{}])[0]
+        if r.get("ok"):
+            return True
+        # Already at or past the target (for example the sender's reply landed first) is settled.
+        return r.get("error") == "illegal transition" and r.get("state") in PAST.get(state, ())
+
+    def push_replies(self, replies):
+        """POST /v1/hub/replies. Returns the per-reply results, or raises on a transport or 5xx failure."""
+        status, body = self._req("POST", "/v1/hub/replies", {"replies": replies})
+        if status not in (200, 503):
+            raise RuntimeError(f"replies {status}")
+        return (body or {}).get("results") or []   # a 503 still carries each reply's own result
+
+    def reconcile(self):
+        status, _ = self._req("POST", "/v1/hub/reconcile", {})
+        return status == 200
+
+    def presence(self, agents):
+        """Daemon heartbeat: [{name, up}] for this daemon's agents."""
+        status, _ = self._req("POST", "/v1/hub/presence", {"agents": agents})
+        return status == 200
+
+    def policy(self):
+        """GET /v1/hub/policy. The live peer grants (agent ID -> list of agent IDs)."""
+        status, body = self._req("GET", "/v1/hub/policy")
+        if status != 200:
+            raise RuntimeError(f"policy {status}")
+        return body or {}
+
+    def peer(self, body):
+        """POST /v1/hub/peer. Returns (status, body) so the caller can classify each outcome."""
+        return self._req("POST", "/v1/hub/peer", body)
+
+    def register(self, name):
+        """Route this agent to the daemon. Returns its stable agent_id."""
+        status, body = self._req("POST", "/v1/hub/agents", {"name": name, "route": "daemon"})
+        if status != 200 or not body.get("agent_id"):
+            raise RuntimeError(f"register {name!r}: {status}")
+        return body["agent_id"]
+
+
+# ---------------------------------------------------------------- ledger
+
+class Ledger:
+    def __init__(self, path, shared=False):
+        self.path = path
+        self.db = sqlite3.connect(str(path), isolation_level=None, check_same_thread=not shared)
+        self.db.execute("PRAGMA journal_mode=WAL")
+        self.db.execute("""CREATE TABLE IF NOT EXISTS deliveries (
+            id TEXT PRIMARY KEY, agent_id TEXT, state TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0,
+            adapter TEXT, updated REAL NOT NULL)""")
+        self._migrate_from = None
+        cols = [r[1] for r in self.db.execute("PRAGMA table_info(replies)")]
+        if cols and "hub_seq" not in cols:
+            # Pre-release layout (sequential hub_seq). Keep it aside rather than reuse its numbering.
+            old = f"replies_v0_{int(time.time())}"
+            self.db.execute(f"ALTER TABLE replies RENAME TO {old}")
+            self._migrate_from = old
+        self.db.execute("""CREATE TABLE IF NOT EXISTS replies (
+            n INTEGER PRIMARY KEY AUTOINCREMENT, hub_seq INTEGER UNIQUE NOT NULL, in_reply_to TEXT NOT NULL,
+            to_bot TEXT NOT NULL, message TEXT NOT NULL, digest TEXT NOT NULL,
+            state TEXT NOT NULL DEFAULT 'pending', reason TEXT, tries INTEGER NOT NULL DEFAULT 0,
+            cloud_seq INTEGER, created REAL NOT NULL, UNIQUE(in_reply_to, digest))""")
+        self.db.execute("""CREATE TABLE IF NOT EXISTS bindings (
+            name TEXT PRIMARY KEY, agent_id TEXT NOT NULL, generation INTEGER NOT NULL,
+            token_hash TEXT UNIQUE NOT NULL, created REAL NOT NULL)""")
+        self.db.execute("""CREATE TABLE IF NOT EXISTS peer_out (
+            id TEXT PRIMARY KEY, body TEXT NOT NULL, from_name TEXT NOT NULL, generation INTEGER NOT NULL,
+            state TEXT NOT NULL DEFAULT 'pending', reason TEXT, tries INTEGER NOT NULL DEFAULT 0,
+            created REAL NOT NULL, updated REAL NOT NULL)""")
+        if "generation" not in [r[1] for r in self.db.execute("PRAGMA table_info(deliveries)")]:
+            self.db.execute("ALTER TABLE deliveries ADD COLUMN generation INTEGER")
+        if "from_session" not in [r[1] for r in self.db.execute("PRAGMA table_info(replies)")]:
+            self.db.execute("ALTER TABLE replies ADD COLUMN from_session TEXT")
+        if self._migrate_from:
+            # Carry unpushed rows over under the hub_seq they were already offered with, so the
+            # mailbox's dedupe marker still recognises any that actually landed.
+            self.db.execute(f"""INSERT OR IGNORE INTO replies(hub_seq, in_reply_to, to_bot, message, digest, state, cloud_seq, created)
+                SELECT {REPLY_SEQ_BASE} + n, in_reply_to, to_bot, message, digest, state, cloud_seq, created
+                FROM {self._migrate_from}""")
+
+    def get(self, msg_id):
+        r = self.db.execute("SELECT state, attempts FROM deliveries WHERE id=?", (msg_id,)).fetchone()
+        return {"state": r[0], "attempts": r[1]} if r else None
+
+    def add_reply(self, in_reply_to, to_bot, message, from_session=None, digest=None):
+        """Durable before acknowledging the caller. The same text for the same message is one reply."""
+        import secrets
+        digest = digest or hashlib.sha256(message.encode()).hexdigest()
+        for _ in range(5):
+            seq = REPLY_SEQ_BASE + secrets.randbelow(REPLY_SEQ_TOP - REPLY_SEQ_BASE)
+            if self.db.execute("SELECT 1 FROM replies WHERE in_reply_to=? AND digest=?", (in_reply_to, digest)).fetchone():
+                break   # the same reply was already accepted
+            try:
+                self.db.execute("INSERT INTO replies(hub_seq, in_reply_to, to_bot, message, digest, created, from_session) "
+                                "VALUES(?,?,?,?,?,?,?)", (seq, in_reply_to, to_bot, message, digest, time.time(), from_session))
+                break
+            except sqlite3.IntegrityError:
+                continue   # hub_seq collision with an earlier local row: draw again
+        r = self.db.execute("SELECT hub_seq, state FROM replies WHERE in_reply_to=? AND digest=?",
+                            (in_reply_to, digest)).fetchone()
+        return r[0], r[1]
+
+    def reply_state(self, seq):
+        r = self.db.execute("SELECT state, reason FROM replies WHERE hub_seq=?", (seq,)).fetchone()
+        return r if r else (None, None)
+
+    def pending_replies(self, limit=25):
+        # Fewest tries first, so one reply that keeps failing cannot starve the rest.
+        rows = self.db.execute("SELECT hub_seq, in_reply_to, to_bot, message, from_session FROM replies WHERE state='pending' "
+                               "ORDER BY tries, n LIMIT ?", (limit,)).fetchall()
+        out = []
+        for q, i, t, m, f in rows:
+            r = {"seq": q, "to_bot": t, "message": m}
+            if i:
+                r["in_reply_to"] = i   # empty for a conversation a local agent started
+            if f:
+                r["from_session"] = f   # which local agent replied, as the legacy hub's records carry
+            out.append(r)
+        return out
+
+    def mark_reply(self, seq, state, cloud_seq=None, reason=None):
+        self.db.execute("UPDATE replies SET state=?, cloud_seq=?, reason=? WHERE hub_seq=?", (state, cloud_seq, reason, seq))
+
+    def tried(self, seqs):
+        self.db.executemany("UPDATE replies SET tries=tries+1 WHERE hub_seq=?", [(q,) for q in seqs])
+
+    # -- peer session bindings (generation fenced) and the durable peer outbox
+
+    def bind(self, name, agent_id, token=None):
+        """Issue a new session token for a local agent. The previous token stops working at once."""
+        import secrets
+        if token is not None and (not isinstance(token, str) or len(token) < 43
+                                  or any(c not in OC_SAFE for c in token)):
+            raise ValueError("binding token must be at least 43 URL-safe characters")
+        token = token or secrets.token_urlsafe(32)
+        h = hashlib.sha256(token.encode()).hexdigest()
+        self.db.execute("BEGIN IMMEDIATE")
+        try:
+            r = self.db.execute("SELECT generation FROM bindings WHERE name=?", (name,)).fetchone()
+            gen = (r[0] if r else 0) + 1
+            self.db.execute("INSERT INTO bindings(name, agent_id, generation, token_hash, created) VALUES(?,?,?,?,?) "
+                            "ON CONFLICT(name) DO UPDATE SET agent_id=excluded.agent_id, generation=excluded.generation, "
+                            "token_hash=excluded.token_hash, created=excluded.created", (name, agent_id, gen, h, time.time()))
+            self.db.execute("COMMIT")
+        except Exception:
+            self.db.execute("ROLLBACK")
+            raise
+        return token, gen
+
+    def remember_agents(self, names):
+        """agent_id -> name, as registered by the running daemon, so `bind` works offline."""
+        self.db.execute("CREATE TABLE IF NOT EXISTS agents (name TEXT PRIMARY KEY, agent_id TEXT NOT NULL)")
+        self.db.executemany("INSERT INTO agents(name, agent_id) VALUES(?,?) ON CONFLICT(name) DO UPDATE SET agent_id=excluded.agent_id",
+                            [(n, a) for a, n in names.items()])
+
+    def known_agent(self, name):
+        try:
+            r = self.db.execute("SELECT agent_id FROM agents WHERE name=?", (name,)).fetchone()
+        except sqlite3.OperationalError:
+            return None
+        return r[0] if r else None
+
+    def unbind(self, name):
+        """Revoke without forgetting the generation, so a later bind can never reuse an earlier one."""
+        import secrets
+        self.db.execute("UPDATE bindings SET token_hash=? WHERE name=?", ("revoked:" + secrets.token_hex(16), name))
+
+    def bound(self, token):
+        if not isinstance(token, str) or not token:
+            return None
+        h = hashlib.sha256(token.encode()).hexdigest()
+        r = self.db.execute("SELECT name, agent_id, generation, token_hash FROM bindings WHERE token_hash=?", (h,)).fetchone()
+        if not r or not hmac.compare_digest(r[3], h):
+            return None
+        return {"name": r[0], "agent_id": r[1], "generation": r[2]}
+
+    def binding_of(self, name):
+        r = self.db.execute("SELECT agent_id, generation, token_hash FROM bindings WHERE name=?", (name,)).fetchone()
+        if r and r[2].startswith("revoked:"):
+            return None
+        return {"name": name, "agent_id": r[0], "generation": r[1]} if r else None
+
+    def delivered_generation(self, msg_id):
+        r = self.db.execute("SELECT agent_id, state, generation FROM deliveries WHERE id=?", (msg_id,)).fetchone()
+        return {"agent_id": r[0], "state": r[1], "generation": r[2]} if r else None
+
+    def set_generation(self, msg_id, generation):
+        self.db.execute("UPDATE deliveries SET generation=? WHERE id=?", (generation, msg_id))
+
+    def add_peer(self, body, from_name, generation):
+        """Durable before acknowledging the caller. The same id must always carry the same body."""
+        raw = json.dumps(body, sort_keys=True, ensure_ascii=False)
+        now = time.time()
+        self.db.execute("INSERT OR IGNORE INTO peer_out(id, body, from_name, generation, created, updated) VALUES(?,?,?,?,?,?)",
+                        (body["id"], raw, from_name, generation, now, now))
+        r = self.db.execute("SELECT body, state, reason FROM peer_out WHERE id=?", (body["id"],)).fetchone()
+        if r[0] != raw:
+            raise ValueError("id already used for a different peer message")
+        return r[1], r[2]
+
+    def peer_row(self, msg_id):
+        r = self.db.execute("SELECT state, reason, tries, created FROM peer_out WHERE id=?", (msg_id,)).fetchone()
+        return {"state": r[0], "reason": r[1], "tries": r[2], "created": r[3]} if r else None
+
+    def pending_peers(self, limit=25, now=None):
+        """Pending rows, fewest tries first. A row whose reconcile failed waits RECONCILE_BACKOFF_S."""
+        cut = (now or time.time()) - RECONCILE_BACKOFF_S
+        return [(i, json.loads(b)) for i, b in self.db.execute(
+            "SELECT id, body FROM peer_out WHERE state='pending' AND NOT (COALESCE(reason, '')='reconcile unavailable' AND updated > ?) "
+            "AND (tries = 0 OR updated <= ? - MIN(?, tries * 5)) "   # 5 s per earlier try, capped: no hot retry loop
+            "ORDER BY tries, created LIMIT ?", (cut, now or time.time(), PEER_BACKOFF_MAX_S, limit)).fetchall()]
+
+    def mark_peer(self, msg_id, state, reason=None, tried=True):
+        # Only a pending row moves. A settled outcome is never overwritten by a slower attempt.
+        self.db.execute("UPDATE peer_out SET state=?, reason=?, tries=tries+?, updated=? WHERE id=? AND state='pending'",
+                        (state, reason, 1 if tried else 0, time.time(), msg_id))
+
+    def set(self, msg_id, state, agent_id=None, adapter=None, attempts=None):
+        cur = self.get(msg_id)
+        n = attempts if attempts is not None else (cur["attempts"] if cur else 0)
+        self.db.execute("""INSERT INTO deliveries(id, agent_id, state, attempts, adapter, updated) VALUES(?,?,?,?,?,?)
+            ON CONFLICT(id) DO UPDATE SET state=excluded.state, attempts=excluded.attempts,
+            agent_id=COALESCE(excluded.agent_id, agent_id), adapter=COALESCE(excluded.adapter, adapter),
+            updated=excluded.updated""", (msg_id, agent_id, state, n, adapter, time.time()))
+
+
+# ---------------------------------------------------------------- adapters (native interfaces only)
+
+class CodexQueue:
+    """codex queue --thread <uuid> --message <text>. Seen-check reads the thread's rollout JSONL."""
+    name = "codex"
+
+    def __init__(self, thread, codex="codex", sessions=None, run=subprocess.run):
+        self.thread, self.codex, self.run = thread, codex, run
+        self.sessions = Path(sessions or os.path.expanduser("~/.codex/sessions"))
+
+    def _rollouts(self):
+        return list(self.sessions.rglob(f"*{self.thread}*.jsonl")) if self.sessions.exists() else []
+
+    def available(self):
+        # A missing codex binary (say, a launchd PATH without ~/.local/bin) is "harness down": hold, never fail.
+        return bool(shutil.which(self.codex)) and bool(self._rollouts())
+
+    def inject(self, text, msg_id):
+        r = self.run([self.codex, "queue", "--thread", self.thread, "--message", text],
+                     capture_output=True, text=True, timeout=30)
+        if r.returncode != 0:
+            raise RuntimeError(f"codex queue exit {r.returncode}")
+
+    def has(self, msg_id):
+        """True only if a user-side record (not model output) starts a line with this message's tag."""
+        tag = tag_of(msg_id)
+        for p in self._rollouts():
+            try:
+                lines = p.read_text(errors="replace").splitlines()
+            except OSError:
+                continue
+            for line in lines:
+                if tag not in line:
+                    continue
+                try:
+                    rec = json.loads(line)
+                except ValueError:
+                    continue
+                pay = rec.get("payload") if isinstance(rec.get("payload"), dict) else {}
+                if pay.get("role") != "user" and pay.get("type") not in ("user_message", "queued_message"):
+                    continue
+                if any(t.startswith(tag) or ("\n" + tag) in t for t in _strings(pay)):
+                    return True
+        return False
+
+
+class OpenCode:
+    """OpenCode v2 session API (checked against v2.5.1's /openapi.json).
+
+    POST /api/session/{sid}/prompt {id, text, delivery, metadata}. The id is derived from the mailbox id,
+    and OpenCode returns the original item for a repeated id, so a retry can never add a second turn.
+    GET /api/session/{sid}/message/{id} is the exact read-back. Basic auth: user opencode, server password.
+    """
+    name = "opencode"
+
+    def __init__(self, base, session, password=None, delivery="queue", opener=urllib.request.urlopen):
+        self.base, self.session, self.delivery, self.open = base.rstrip("/"), session, delivery, opener
+        self.auth = None
+        if password:
+            import base64
+            self.auth = "Basic " + base64.b64encode(f"opencode:{password}".encode()).decode()
+
+    @staticmethod
+    def message_id(msg_id):
+        # Injective: safe ids stay readable; anything else is hashed under a distinct prefix.
+        m = str(msg_id)
+        if m and all(c in OC_SAFE for c in m):
+            return "msg_ab_" + m
+        return "msg_abh_" + hashlib.sha256(m.encode()).hexdigest()[:40]
+
+    def _req(self, method, path, body=None):
+        data = json.dumps(body).encode() if body is not None else None
+        headers = {"content-type": "application/json"}
+        if self.auth:
+            headers["authorization"] = self.auth
+        req = urllib.request.Request(self.base + path, data=data, method=method, headers=headers)
+        try:
+            with self.open(req, timeout=10) as r:
+                raw = r.read()
+                return r.status, (json.loads(raw) if raw else None)
+        except urllib.error.HTTPError as e:
+            return e.code, None
+
+    def available(self):
+        try:
+            status, _ = self._req("GET", f"/api/session/{self.session}")
+            return status == 200
+        except Exception:  # noqa: BLE001
+            return False
+
+    def inject(self, text, msg_id):
+        status, _ = self._req("POST", f"/api/session/{self.session}/prompt",
+                              {"id": self.message_id(msg_id), "text": text, "delivery": self.delivery,
+                               "metadata": {"mailbox_id": str(msg_id)}})
+        if status != 200:
+            raise RuntimeError(f"opencode prompt {status}")
+
+    def has(self, msg_id):
+        status, _ = self._req("GET", f"/api/session/{self.session}/message/{self.message_id(msg_id)}")
+        if status in (200, 404):
+            return status == 200
+        raise RuntimeError(f"opencode read-back {status}")
+
+
+class OpenCodeService(OpenCode):
+    """The same v2 session API, reached through `opencode api` against the user's background service.
+
+    The CLI resolves the service URL and its credentials itself, so the daemon never holds an OpenCode
+    password, and the TUI attached to that service shows the injected turn live.
+    """
+    name = "opencode"
+
+    def __init__(self, session, delivery="queue", opencode="opencode", run=subprocess.run):
+        self.session, self.delivery, self.bin, self.run = session, delivery, opencode, run
+
+    def _api(self, method, path, body=None):
+        cmd = [self.bin, "api", method, path] + (["-d", json.dumps(body, ensure_ascii=False)] if body is not None else [])
+        r = self.run(cmd, capture_output=True, text=True, timeout=30)
+        if r.returncode == 0:
+            return 200
+        if "HTTP 404" in (r.stderr or ""):
+            return 404
+        raise RuntimeError(f"opencode api exit {r.returncode}")
+
+    def available(self):
+        try:
+            return self._api("GET", f"/api/session/{self.session}") == 200
+        except Exception:  # noqa: BLE001
+            return False
+
+    def inject(self, text, msg_id):
+        if self._api("POST", f"/api/session/{self.session}/prompt",
+                     {"id": self.message_id(msg_id), "text": text, "delivery": self.delivery,
+                      "metadata": {"mailbox_id": str(msg_id)}}) != 200:
+            raise RuntimeError("opencode prompt failed")
+
+    def has(self, msg_id):
+        return self._api("GET", f"/api/session/{self.session}/message/{self.message_id(msg_id)}") == 200
+
+
+def _strings(x):
+    if isinstance(x, str):
+        yield x
+    elif isinstance(x, dict):
+        for v in x.values():
+            yield from _strings(v)
+    elif isinstance(x, list):
+        for v in x:
+            yield from _strings(v)
+
+
+class ClaudeChannel:
+    """Claude Code through an MCP channel: append to the agent's inbox file; oss_mcp.py in channel mode
+    (AB_CHANNEL_INBOX) tails it and emits notifications/claude/channel into the running session.
+
+    has() is "the id is in the inbox": once appended, the channel delivers it (its cursor survives restarts).
+    available() is "a channel process holds <inbox>.lock": the OS drops the lock when that process exits, so a
+    stale pid can never make a dead channel look alive.
+    """
+    name = "claude"
+
+    def __init__(self, inbox):
+        self.inbox = Path(os.path.expanduser(inbox))
+
+    def available(self):
+        import fcntl
+        try:
+            fd = os.open(str(self.inbox) + ".lock", os.O_RDONLY)
+        except OSError:
+            return False   # no channel has ever served this inbox
+        try:
+            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except OSError:
+            return True    # held exclusively by a live channel
+        else:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+            return False
+        finally:
+            os.close(fd)
+
+    def inject(self, text, msg_id):
+        if not self.inbox.parent.exists():
+            self.inbox.parent.mkdir(parents=True, mode=0o700)
+        line = json.dumps({"id": str(msg_id), "text": text}, ensure_ascii=False) + "\n"
+        fd = os.open(self.inbox, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+        try:
+            os.write(fd, line.encode())   # one write of a whole line: the reader never sees half a record
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+    def has(self, msg_id):
+        try:
+            with self.inbox.open() as fh:
+                for line in fh:
+                    try:
+                        if json.loads(line).get("id") == str(msg_id):
+                            return True
+                    except ValueError:
+                        continue
+        except FileNotFoundError:
+            return False
+        return False
+
+
+class AgyAgent:
+    """Antigravity CLI (agy) through `agy agentapi send-message <conversation> <text>`.
+
+    agentapi talks to the language server of the agy process that hosts the conversation. That server's port
+    and CSRF token change on every agy start, so they are discovered per call: the process holding
+    presence/<conversation>.lock (lsof) names its pid, and daemon/cli_<port>.json with that pid holds the port
+    and token. The token goes only into the child's environment, never argv, logs or error text.
+
+    send-message never blocks on a busy turn: it writes messages/<uuid>.json (sender "system") at once and the
+    session shows it as a high-priority system message at the next step, so busy needs no hold. It also
+    "succeeds" for a conversation the server does not host (it creates a stray brain/<id> directory), which is
+    why available() requires a live lock holder and inject() sends only to that holder's server.
+    has() is the accepted-message file, or a SYSTEM_MESSAGE row in the transcript; model output never counts.
+    """
+    name = "agy"
+
+    def __init__(self, conversation, agy=None, home=None, lsof="/usr/sbin/lsof", ps="/bin/ps", run=subprocess.run):
+        self.conversation = str(conversation)
+        if not re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", self.conversation):
+            raise ValueError(f"agy conversation must be a uuid, got {conversation!r}")
+        self.home = Path(os.path.expanduser(home or "~/.gemini/antigravity-cli"))
+        self.agy = os.path.expanduser(agy or "~/.local/bin/agy")
+        self.lsof, self.ps, self.run = lsof, ps, run
+
+    def _pids(self):
+        """Processes hosting the conversation: the presence-lock holder, or (agy takes that lock only once a turn
+        runs in a resumed conversation) an agy started with --conversation/--resume/-r <id>."""
+        pids = set()
+        lock = self.home / "presence" / f"{self.conversation}.lock"
+        try:
+            if lock.exists():
+                r = self.run([self.lsof, "-t", "--", str(lock)], capture_output=True, text=True, timeout=10)
+                pids |= {int(x) for x in (r.stdout or "").split() if x.isdigit()}
+            r = self.run([self.ps, "-axo", "pid=,args="], capture_output=True, text=True, timeout=10)
+        except (OSError, subprocess.SubprocessError):
+            return pids
+        for line in (r.stdout or "").splitlines():
+            parts = line.split()
+            if len(parts) > 2 and parts[0].isdigit() and os.path.basename(parts[1]) == "agy":
+                args = parts[2:]
+                if any(a in ("--conversation", "--resume", "-r") and i + 1 < len(args) and args[i + 1] == self.conversation
+                       or a in (f"--conversation={self.conversation}", f"--resume={self.conversation}")
+                       for i, a in enumerate(args)):
+                    pids.add(int(parts[0]))
+        return pids
+
+    def _endpoint(self):
+        pids = self._pids()
+        for f in sorted((self.home / "daemon").glob("cli_*.json")):
+            try:
+                d = json.loads(f.read_text())
+            except (OSError, ValueError):
+                continue
+            if isinstance(d, dict) and d.get("pid") in pids and d.get("httpPort") and d.get("csrfToken"):
+                return f"127.0.0.1:{int(d['httpPort'])}", str(d["csrfToken"])
+        return None
+
+    def available(self):
+        # No holder (agy not running this conversation) or no agy binary: harness down, hold and never fail.
+        return os.access(self.agy, os.X_OK) and self._endpoint() is not None
+
+    def inject(self, text, msg_id):
+        ep = self._endpoint()
+        if ep is None:
+            raise RuntimeError("agy conversation is not running")
+        env = {**os.environ, "ANTIGRAVITY_LS_ADDRESS": ep[0], "ANTIGRAVITY_CSRF_TOKEN": ep[1]}
+        r = self.run([self.agy, "agentapi", "send-message", self.conversation, text],
+                     capture_output=True, text=True, timeout=30, env=env)
+        try:
+            out = json.loads(r.stdout or "{}")
+        except ValueError:
+            out = {}
+        if r.returncode != 0 or out.get("error"):
+            raise RuntimeError(f"agy send-message exit {r.returncode}: {str(out.get('error') or '')[:200]}")
+        if (out.get("response") or {}).get("sendMessage", {}).get("recipientId") != self.conversation:
+            raise RuntimeError("agy send-message: no acceptance for this conversation")
+
+    def has(self, msg_id):
+        tag = tag_of(msg_id)
+        gen = self.home / "brain" / self.conversation / ".system_generated"
+        for p in (gen / "messages").glob("*.json"):
+            try:
+                rec = json.loads(p.read_text(errors="replace"))
+            except (OSError, ValueError):
+                continue
+            if isinstance(rec, dict) and rec.get("sender") == "system" and str(rec.get("content", "")).startswith(tag):
+                return True
+        try:
+            with (gen / "logs" / "transcript.jsonl").open(errors="replace") as fh:
+                for line in fh:
+                    if tag not in line:
+                        continue
+                    try:
+                        rec = json.loads(line)
+                    except ValueError:
+                        continue
+                    if rec.get("type") == "SYSTEM_MESSAGE" and ("content=" + tag) in str(rec.get("content", "")):
+                        return True
+        except OSError:
+            pass
+        return False
+
+
+def build_adapter(spec):
+    a = _build_adapter(spec)
+    a.reply = spec.get("reply")   # "tool" (MCP oss_reply) or a command; default: the daemon's reply_command
+    return a
+
+
+def _build_adapter(spec):
+    kind = spec.get("adapter")
+    if kind == "codex":
+        return CodexQueue(spec["thread"], codex=spec.get("codex", "codex"), sessions=spec.get("sessions"))
+    if kind == "opencode" and not spec.get("base"):
+        return OpenCodeService(spec["session"], delivery=spec.get("delivery", "queue"), opencode=spec.get("opencode", "opencode"))
+    if kind == "opencode":
+        pw = Path(os.path.expanduser(spec["password_file"])).read_text().strip() if spec.get("password_file") else None
+        return OpenCode(spec["base"], spec["session"], password=pw, delivery=spec.get("delivery", "queue"))
+    if kind == "claude":
+        return ClaudeChannel(spec["inbox"])
+    if kind == "agy":
+        return AgyAgent(spec["conversation"], agy=spec.get("agy"), home=spec.get("home"))
+    raise ValueError(f"unknown adapter {kind!r}")
+
+
+# ---------------------------------------------------------------- the daemon
+
+TERMINAL = {"rejected", "expired", "dead", "replied", "seen"}
+
+
+class Daemon:
+    def __init__(self, sqs, api, ledger, adapters, tenant, now=time.time, reply_cmd=None, names=None,
+                 peer_enabled=False, peers=None):
+        self.sqs, self.api, self.ledger, self.adapters, self.tenant, self.now = sqs, api, ledger, adapters, tenant, now
+        self.names = dict(names or {})   # agent_id -> configured agent name
+        self.held = {}                   # agent_id -> {message id: latest receipt handle} held while the harness was down
+        self.next_release_check = 0.0
+        self.reply_cmd = reply_cmd
+        # Replies have their own connection (WAL), shared by the socket threads and the loop under a lock.
+        self.replies = Ledger(ledger.path, shared=True)
+        self.lock = threading.Lock()
+        # Peer routing stays off until the mailbox route is deployed and the operator enables it.
+        self.peer_enabled = bool(peer_enabled)
+        self.peers = dict(peers or {})   # remote peer name -> stable agent ID (local agents come from names)
+        self._policy, self._policy_at = None, -1e18
+        self.peer_push_lock = threading.Lock()   # one sender at a time: a row is never in flight twice
+        self.peer_clock = time.time              # outbox scheduling clock (tests move it)
+        self.specs = {}                          # agent name -> adapter spec, as last loaded (for reload)
+        self.reload_source = None                # callable -> (specs, drop-in names); set by main()
+        self.dropins = set()                     # names that came from agents.d (the only ones reload may remove)
+        self.reload_lock = threading.Lock()
+
+    # ---------------------------------------------------------------- hot reload (agents.d drop-ins)
+
+    def reload(self):
+        """Re-read bridged.json plus agents.d/*.json and apply the difference without a restart.
+
+        New names are registered with the hub and get an adapter; a changed drop-in rebuilds that adapter only;
+        a name that lost its drop-in is removed (its binding revoked, held messages stay on the queue).
+        Names in bridged.json itself are never removed here. The adapter and name maps are replaced as whole
+        objects, so the run loop, which reads them without a lock, always sees one consistent set.
+        """
+        if not self.reload_source:
+            raise ValueError("reload is not configured on this daemon")
+        with self.reload_lock:
+            specs, now_dropins = self.reload_source()
+            names = dict(self.names)
+            adapters = dict(self.adapters)
+            by_name = {n: a for a, n in names.items()}
+            added, changed, removed = [], [], []
+            for name, spec in specs.items():
+                if name not in by_name:
+                    aid = self.api.register(name)      # a hub failure aborts before anything is swapped
+                    adapter = build_adapter(spec)
+                    names[aid] = name
+                    adapters[aid] = adapter
+                    by_name[name] = aid
+                    added.append(name)
+                elif self.specs.get(name) != spec and name in now_dropins:
+                    adapters[by_name[name]] = build_adapter(spec)
+                    changed.append(name)
+            for name in sorted(self.dropins - set(specs)):
+                aid = by_name.get(name)
+                if aid:
+                    names.pop(aid, None)
+                    adapters.pop(aid, None)
+                    self.held.pop(aid, None)
+                    with self.lock:
+                        self.replies.unbind(name)   # the shared connection: this runs on a socket thread
+                    removed.append(name)
+            with self.lock:
+                self.replies.remember_agents({a: n for a, n in names.items() if n in added})
+            self.names, self.adapters = names, adapters
+            self.specs, self.dropins = dict(specs), set(now_dropins)
+            if removed:   # tell the hub now rather than waiting for presence to age out; best effort
+                try:
+                    self.api.presence([{"name": n, "up": False} for n in removed])
+                except Exception as e:  # noqa: BLE001
+                    log("presence-after-remove-failed", error=type(e).__name__)
+            log("reload", added=added, changed=changed, removed=removed)
+            return {"added": added, "changed": changed, "removed": removed,
+                    "agents": {n: a for n, a in by_name.items() if a in names}}
+
+    # ---------------------------------------------------------------- peer routing (session bound)
+
+    def bind(self, name):
+        """Operator action: issue a session token for a local agent. Returns (token, generation)."""
+        ids = [a for a, n in self.names.items() if n == name]
+        if not ids:
+            raise ValueError("bind: not an agent on this daemon")
+        with self.lock:
+            return self.replies.bind(name, ids[0])
+
+    def _grants(self, fresh=False):
+        mono = time.monotonic()
+        if fresh or self._policy is None or mono - self._policy_at >= POLICY_TTL_S:
+            pol = self.api.policy()
+            grants = pol.get("peer_grants") if isinstance(pol, dict) else None
+            self._policy = grants if isinstance(grants, dict) else {}
+            self._policy_at = mono
+        return self._policy
+
+    def _granted(self, src, dst, fresh=False):
+        allowed = self._grants(fresh).get(src)
+        return isinstance(allowed, list) and dst in allowed
+
+    def _peer_admit(self, m, agent):
+        """Delivery-time revalidation of a peer message: routing on, recipient bound, grant still live."""
+        if not self.peer_enabled:
+            return "disabled", None
+        binding = self.ledger.binding_of(self.names.get(agent, ""))
+        if not binding or binding["agent_id"] != agent:
+            return "unbound", None
+        try:
+            ok = self._granted(str(m.get("from_agent_id") or ""), agent, fresh=True)
+        except Exception as e:  # noqa: BLE001
+            log("policy-unavailable", error=type(e).__name__)
+            return "policy-unavailable", None
+        return ("ok", binding["generation"]) if ok else ("not-granted", None)
+
+    def _session(self, token):
+        if not self.peer_enabled:
+            raise ValueError("peer routing is disabled on this daemon")
+        with self.lock:
+            s = self.replies.bound(token)
+        if not s or self.names.get(s["agent_id"]) != s["name"]:
+            raise ValueError("no current session binding: ask the operator to bind this session")
+        return s
+
+    def _peer_id(self, prefix, *parts):
+        return prefix + hashlib.sha256("\x1f".join(map(str, parts)).encode()).hexdigest()[:40]
+
+    def _queue_peer(self, s, body):
+        try:
+            if not self._granted(s["agent_id"], body["to_agent_id"], fresh=True):
+                raise ValueError("peer not granted by the live policy")
+        except ValueError:
+            raise
+        except Exception as e:  # noqa: BLE001
+            raise ValueError(f"peer policy unavailable ({type(e).__name__}); retry with the same send_id") from None
+        with self.lock:
+            self.replies.add_peer(body, s["name"], s["generation"])
+        self.push_peer()
+        with self.lock:
+            row = self.replies.peer_row(body["id"])
+        if row["state"] in ("rejected", "denied"):
+            raise ValueError(f"peer message {row['state']}: {row['reason'] or 'refused'}")
+        return body["id"], row["state"]
+
+    def peer_send(self, token, to, message, send_id=None):
+        """A bound session starts a peer conversation. The sender is the binding, never an argument."""
+        import secrets
+        s = self._session(token)
+        if not isinstance(message, str) or not isinstance(to, str) or (send_id is not None and not isinstance(send_id, str)):
+            raise ValueError("to, message and send_id must be strings")
+        if not message.strip() or len(message) > REPLY_MAX:
+            raise ValueError(f"message must be 1 to {REPLY_MAX} characters")
+        local = {n: a for a, n in self.names.items()}
+        to_id = local.get(to) or self.peers.get(to)
+        if not to_id:
+            raise ValueError("unknown peer: not a local agent or a configured peer")
+        if to_id == s["agent_id"]:
+            raise ValueError("a session cannot message itself")
+        mid = self._peer_id("p", s["agent_id"], to_id, send_id) if send_id else "p" + secrets.token_hex(20)
+        body = {"id": mid, "from_session": s["name"], "from_agent_id": s["agent_id"], "to": to,
+                "to_agent_id": to_id, "message": message}
+        return self._queue_peer(s, body)
+
+    def peer_reply(self, token, parent_id, message):
+        """Return a result on the same thread. Only the session generation that received the parent may
+        answer it, and only to the parent's sender with the identities reversed."""
+        s = self._session(token)
+        if not isinstance(message, str) or not isinstance(parent_id, str):
+            raise ValueError("id and message must be strings")
+        if not message.strip() or len(message) > REPLY_MAX:
+            raise ValueError(f"reply must be 1 to {REPLY_MAX} characters")
+        with self.lock:
+            d = self.replies.delivered_generation(parent_id)
+        if not d or d["state"] not in ("injected", "done") or d["agent_id"] != s["agent_id"]:
+            raise ValueError("unknown message id: only a peer message delivered to this session can be answered")
+        if d["generation"] is None:
+            raise ValueError("not a peer message for this session")
+        if d["generation"] != s["generation"]:
+            raise ValueError("stale session: this message was delivered to an earlier binding of this agent")
+        m = self.api.get_message(parent_id)
+        if (not m or m.get("from_kind") != "agent" or m.get("route") != "daemon"
+                or str(m.get("agent_id")) != s["agent_id"] or m.get("to") != s["name"]
+                or not m.get("from_agent_id") or not m.get("from")):
+            raise ValueError("not a peer message for this session")
+        if m.get("state") in ("dead", "expired") or self._expired(m):
+            raise ValueError("the original message has expired")
+        body = {"id": self._peer_id("r", parent_id, hashlib.sha256(message.encode()).hexdigest()),
+                "from_session": s["name"], "from_agent_id": s["agent_id"], "to": str(m["from"]),
+                "to_agent_id": str(m["from_agent_id"]), "in_reply_to": parent_id, "message": message}
+        return self._queue_peer(s, body)
+
+    def peer_status(self, token, msg_id):
+        s = self._session(token)
+        with self.lock:
+            r = self.replies.db.execute("SELECT state, reason, from_name FROM peer_out WHERE id=?", (str(msg_id),)).fetchone()
+        if not r or r[2] != s["name"]:
+            raise ValueError("unknown peer message for this session")
+        return r[0], r[1]
+
+    def _reconcile_peer(self, mid, body):
+        """A 403 on a retry can hide an earlier commit. Read the id back before classifying it."""
+        m = self.api.get_message(mid)
+        if m is None:
+            return None
+        same = (m.get("from_kind") == "agent" and m.get("from_agent_id") == body["from_agent_id"]
+                and str(m.get("agent_id")) == body["to_agent_id"] and m.get("message") == body["message"]
+                and (m.get("in_reply_to") or None) == body.get("in_reply_to"))
+        return "admitted" if same else "rejected"
+
+    def push_peer(self):
+        """Send pending peer messages with their original id and body. Never mint a new id on retry."""
+        with self.peer_push_lock:
+            return self._push_peer()
+
+    def _push_peer(self):
+        with self.lock:
+            batch = self.replies.pending_peers(now=self.peer_clock())
+        done = 0
+        for mid, body in batch:
+            try:
+                status, res = self.api.peer(body)
+            except Exception as e:  # noqa: BLE001
+                log("peer-push-failed", id=mid, error=type(e).__name__)
+                with self.lock:
+                    self.replies.mark_peer(mid, "pending", "transport")
+                continue
+            err = str((res if isinstance(res, dict) else {}).get("error") or "")
+            state, reason = "pending", err or str(status)
+            if status == 202:
+                state, reason = "admitted", None
+            elif status == 409 and err == "id conflict":
+                state = "rejected"
+            elif status == 400:
+                state = "rejected"
+            elif status == 403:
+                try:
+                    found = self._reconcile_peer(mid, body)
+                except Exception as e:  # noqa: BLE001
+                    log("peer-reconcile-failed", id=mid, error=type(e).__name__)
+                    with self.lock:   # cannot classify yet: back off and retry without counting it
+                        row = self.replies.peer_row(mid) or {}
+                        if time.time() - row.get("created", time.time()) >= UNCERTAIN_S:
+                            self.replies.mark_peer(mid, "uncertain", "reconcile unavailable for a day", tried=False)
+                            log("peer-uncertain", id=mid)
+                        else:
+                            self.replies.mark_peer(mid, "pending", "reconcile unavailable", tried=False)
+                    continue
+                if found:
+                    state, reason = found, (None if found == "admitted" else "id holds a different message")
+                elif err == "peer not granted":
+                    state = "denied"
+                else:
+                    # Usually stale presence (a sender just restarted). Refresh it now rather than in 5 minutes,
+                    # and give up only after many tries AND a long offline window.
+                    self.refresh_presence()
+                    with self.lock:
+                        row = self.replies.peer_row(mid) or {}
+                    long_gone = time.time() - row.get("created", time.time()) >= PEER_OFFLINE_S
+                    state = "denied" if long_gone and row.get("tries", 0) + 1 >= PEER_MAX_TRIES else "pending"
+            with self.lock:
+                self.replies.mark_peer(mid, state, reason)
+            if state != "pending":
+                log("peer-" + state, id=mid, reason=reason)
+                done += state == "admitted"
+        return done
+
+    def send_as(self, from_name, to_bot, message, send_id=None):
+        """A local agent starts a conversation with a bot. The mailbox checks the grant.
+        send_id makes a retried send one message; without it every call is a new message."""
+        import secrets
+        message, from_name, to_bot = str(message), str(from_name), str(to_bot)
+        if not message.strip() or len(message) > REPLY_MAX:
+            raise ValueError(f"message must be 1 to {REPLY_MAX} characters")
+        if from_name not in self.names.values():
+            raise ValueError("from must be an agent on this daemon")
+        if not to_bot.strip() or len(to_bot) > 128:
+            raise ValueError("to must be a bot name")
+        key = f"send:{from_name}:{to_bot}:{send_id}" if send_id else f"send:{secrets.token_hex(16)}"
+        with self.lock:
+            seq, _ = self.replies.add_reply("", to_bot, message, from_session=from_name,
+                                            digest=hashlib.sha256(key.encode()).hexdigest())
+        self.push_pending()
+        with self.lock:
+            st, reason = self.replies.reply_state(seq)
+        if st == "rejected":
+            raise ValueError(f"send rejected by the mailbox: {reason or 'invalid'}")
+        return seq, st
+
+    def release_held(self, every=5.0):
+        """A harness that comes back gets its held messages now, not when the 5-minute hold runs out."""
+        if not self.held or time.monotonic() < self.next_release_check:
+            return []
+        self.next_release_check = time.monotonic() + every
+        released = []
+        for agent, handles in list(self.held.items()):
+            adapter = self.adapters.get(agent)
+            try:
+                up = bool(adapter and adapter.available())
+            except Exception:  # noqa: BLE001
+                up = False
+            if not up:
+                continue
+            for h in handles.values():
+                try:
+                    self.sqs.hide(h, 0)   # visible again; FIFO order within the agent's group is kept
+                except Exception as e:  # noqa: BLE001
+                    log("release-failed", error=type(e).__name__)   # a stale handle: the hold expiry covers it
+            del self.held[agent]
+            released.append(agent)
+            log("released-held", agent_id=agent, count=len(handles))
+        return released
+
+    def refresh_presence(self, force=True):
+        """Heartbeat now if forced, or if any harness changed up/down since the last heartbeat. Rate limited."""
+        # Separate limits: a routine state check never suppresses a forced refresh after a 403.
+        mono = time.monotonic()
+        gate = "_presence_force_next" if force else "_presence_next"
+        if mono < getattr(self, gate, 0.0):
+            return False
+        setattr(self, gate, mono + PRESENCE_TICK_S)
+        if not force:
+            states = {}
+            for agent_id, adapter in self.adapters.items():
+                if not self.names.get(agent_id):
+                    continue   # heartbeat() reports named agents only; compare like with like
+                try:
+                    states[agent_id] = bool(adapter.available())
+                except Exception:  # noqa: BLE001
+                    states[agent_id] = False
+            if states == getattr(self, "_presence_last", None):
+                return False
+        try:
+            sent = self.heartbeat()
+        except Exception as e:  # noqa: BLE001
+            log("heartbeat-failed", error=type(e).__name__)
+            return False
+        by_name = {x["name"]: x["up"] for x in sent}
+        self._presence_last = {a: by_name[n] for a, n in self.names.items() if a in self.adapters and n in by_name}
+        log("presence-refreshed", up=sorted(x["name"] for x in sent if x["up"]))
+        return True
+
+    def heartbeat(self):
+        """Tell the mailbox which agents have a live harness, for bot discovery."""
+        agents = []
+        for agent_id, adapter in self.adapters.items():
+            name = self.names.get(agent_id)
+            if not name:
+                continue
+            try:
+                up = bool(adapter.available())
+            except Exception:  # noqa: BLE001
+                up = False
+            agents.append({"name": name, "up": up})
+        if agents:
+            self.api.presence(agents)
+        return agents
+
+    def accept_reply(self, in_reply_to, message):
+        """A local harness replies to a message this daemon delivered. Returns (hub_seq, state)."""
+        message = str(message)
+        if not message.strip() or len(message) > REPLY_MAX:
+            raise ValueError(f"reply must be 1 to {REPLY_MAX} characters")
+        with self.lock:
+            row = self.replies.get(in_reply_to)
+        if not row or row["state"] not in ("injected", "done"):
+            raise ValueError("unknown message id: only a message this daemon delivered can be replied to")
+        m = self.api.get_message(in_reply_to)
+        if not m or m.get("route") != "daemon" or str(m.get("agent_id")) not in self.adapters:
+            raise ValueError("not a message for an agent on this daemon")
+        if m.get("from_kind") == "agent":
+            raise ValueError("peer messages cannot use the bot reply path")
+        sender = str(m.get("from") or "")
+        if not sender:
+            raise ValueError("message has no sender to reply to")
+        with self.lock:
+            seq, state = self.replies.add_reply(in_reply_to, sender, message, from_session=str(m.get("to") or "") or None)
+        self.push_pending()
+        with self.lock:
+            st, reason = self.replies.reply_state(seq)
+        if st == "rejected":
+            raise ValueError(f"reply rejected by the mailbox: {reason or 'invalid'}")
+        return seq, st
+
+    def push_pending(self):
+        with self.lock:
+            batch = self.replies.pending_replies()
+        if not batch:
+            return 0
+        try:
+            results = self.api.push_replies(batch)
+        except Exception as e:  # noqa: BLE001
+            log("reply-push-failed", error=type(e).__name__, pending=len(batch))
+            return 0
+        done = 0
+        with self.lock:
+            self.replies.tried([r["seq"] for r in batch])
+            for r in results:
+                seq = r.get("hub_seq")
+                if r.get("cloud_seq"):
+                    self.replies.mark_reply(seq, "pushed", r["cloud_seq"])
+                    done += 1
+                elif r.get("skipped"):
+                    self.replies.mark_reply(seq, "rejected", reason=str(r.get("reason") or "invalid"))
+                    log("reply-rejected", hub_seq=seq, reason=r.get("reason"))
+        if done:
+            log("replies-pushed", count=done)
+        return done
+
+    def _expired(self, m):
+        exp = m.get("expires_at")
+        if not exp:
+            return False
+        try:
+            return datetime.datetime.fromisoformat(exp.replace("Z", "+00:00")).timestamp() <= self.now()
+        except ValueError:
+            return False
+
+    def handle(self, q, blocked=None):
+        """Process one received wake. Returns a short outcome label (for tests and logs).
+
+        `blocked` holds agents whose earlier message in this batch was hidden, so a later message in the
+        same FIFO group waits behind it instead of overtaking it.
+        """
+        blocked = blocked if blocked is not None else set()
+        try:
+            body = json.loads(q["body"])
+            msg_id = str(body["id"])
+            tenant = str(body.get("tenant_id") or self.tenant)
+        except (ValueError, KeyError, TypeError):
+            log("poison-wake")
+            self.sqs.delete(q["handle"])
+            return "poison"
+        if tenant != self.tenant:
+            log("foreign-wake", id=msg_id, tenant_id=tenant)
+            self.sqs.delete(q["handle"])
+            return "foreign"
+        row = self.ledger.get(msg_id)
+        if row and row["state"] in ("done", "dropped"):
+            self.sqs.delete(q["handle"])
+            return "already-done"
+        m = self.api.get_message(msg_id)
+        if m is None:
+            if q.get("receives", 1) >= MAX_ATTEMPTS:
+                log("missing-record", id=msg_id)
+                self.sqs.delete(q["handle"])
+                return "missing"
+            self.sqs.hide(q["handle"], RETRY_S)
+            return "retry-missing"
+        if m.get("route") != "daemon":
+            # Fixed at send time: the legacy hub owns it and has its own standard wake. Never inject here,
+            # even when a local adapter exists, or both would deliver.
+            self.sqs.delete(q["handle"])
+            return "not-ours"
+        agent = str(m.get("agent_id") or "")
+        if agent in blocked:
+            self.sqs.hide(q["handle"], RETRY_S)
+            return "deferred"
+        adapter = self.adapters.get(agent)
+
+        def hold(seconds, outcome, state=None):
+            blocked.add(agent)
+            if state and not (row and row["attempts"] > 0):
+                self.ledger.set(msg_id, state, agent, getattr(adapter, "name", None))
+            self.sqs.hide(q["handle"], seconds)
+            return outcome
+
+        state = m.get("state")
+        mine = row and (row["state"] == "injected" or row["attempts"] > 0)
+        if state in TERMINAL or (state == "delivered" and not mine):
+            self.ledger.set(msg_id, "done", agent, getattr(adapter, "name", None))
+            self.sqs.delete(q["handle"])
+            return "settled"
+        if adapter is None:
+            if self._expired(m) and not mine:
+                if not self.api.receipt(msg_id, "expired"):
+                    return hold(RETRY_S, "receipt-pending")
+                self.ledger.set(msg_id, "dropped", agent)
+                self.sqs.delete(q["handle"])
+                return "expired"
+            # Ours, but this daemon has no adapter for it (config drift). Keep the only wake.
+            log("no-adapter", id=msg_id, agent_id=agent)
+            return hold(HOLD_S, "held-no-adapter")
+        if row and row["state"] == "injected":
+            return self._settle(q, msg_id, agent, adapter, blocked)
+        if row and row["attempts"] > 0:
+            # An earlier attempt (crashed, timed out, failed, or later held) may still have handed the
+            # message over. Ask the harness before trying again.
+            try:
+                present = adapter.has(msg_id)
+            except Exception as e:  # noqa: BLE001
+                log("probe-failed", id=msg_id, error=type(e).__name__)
+                return hold(RETRY_S, "probe-failed")
+            if present:
+                self.ledger.set(msg_id, "injected")
+                return self._settle(q, msg_id, agent, adapter, blocked)
+        if self._expired(m):
+            if not self.api.receipt(msg_id, "expired"):
+                return hold(RETRY_S, "receipt-pending")
+            self.ledger.set(msg_id, "dropped", agent, adapter.name)
+            self.sqs.delete(q["handle"])
+            return "expired"
+        peer_gen = None
+        if m.get("from_kind") == "agent":
+            verdict, peer_gen = self._peer_admit(m, agent)
+            if verdict != "ok":
+                log("peer-held", id=msg_id, reason=verdict)
+                return hold(RETRY_S if verdict == "policy-unavailable" else HOLD_S, "held-peer-" + verdict)
+        if not adapter.available():
+            self.held.setdefault(agent, {})[msg_id] = q["handle"]   # the newest handle replaces an older one
+            return hold(HOLD_S, "held", "held")
+        attempts = (row["attempts"] if row else 0) + 1
+        if attempts > MAX_ATTEMPTS:
+            if not self.api.receipt(msg_id, "dead", last_error="injection failed"):
+                return hold(RETRY_S, "receipt-pending")
+            self.ledger.set(msg_id, "dropped", agent, adapter.name)
+            self.sqs.delete(q["handle"])
+            return "dead"
+        self.ledger.set(msg_id, "injecting", agent, adapter.name, attempts=attempts)
+        if peer_gen is not None:
+            self.ledger.set_generation(msg_id, peer_gen)   # the only session generation allowed to answer
+        try:
+            adapter.inject(envelope({**m, "id": msg_id}, getattr(adapter, "reply", None) or self.reply_cmd,
+                                    peer_reply=peer_gen is not None and getattr(adapter, "reply", None) == "tool"), msg_id)
+        except Exception as e:  # noqa: BLE001
+            log("inject-failed", id=msg_id, attempt=attempts, error=type(e).__name__)
+            self.ledger.set(msg_id, "failed", attempts=attempts)
+            return hold(RETRY_S, "inject-failed")
+        self.ledger.set(msg_id, "injected")
+        return self._settle(q, msg_id, agent, adapter, blocked)
+
+    def _settle(self, q, msg_id, agent, adapter, blocked):
+        stamp = datetime.datetime.now(datetime.timezone.utc).isoformat().replace("+00:00", "Z")
+        try:
+            ok = self.api.receipt(msg_id, "delivered", delivered_at=stamp)
+        except Exception as e:  # noqa: BLE001
+            log("receipt-failed", id=msg_id, error=type(e).__name__)
+            ok = False
+        if not ok:
+            # Injected is recorded, so the next receive settles without injecting again.
+            blocked.add(agent)
+            self.sqs.hide(q["handle"], RETRY_S)
+            return "receipt-pending"
+        self.sqs.delete(q["handle"])
+        self.ledger.set(msg_id, "done")
+        log("delivered", id=msg_id, agent_id=agent, adapter=adapter.name)
+        return "delivered"
+
+    def run_once(self, wait=20):
+        out, blocked = [], set()
+        for q in self.sqs.receive(wait=wait):
+            try:
+                out.append(self.handle(q, blocked))
+            except Exception as e:  # noqa: BLE001
+                log("handle-error", error=type(e).__name__)
+                out.append("error")
+        return out
+
+    def run(self, reconcile_every=RECONCILE_S):
+        backoff = 1
+        last_wall, last_mono = time.time(), time.monotonic()
+        next_reconcile = 0.0
+        while True:
+            if time.monotonic() >= next_reconcile:
+                try:
+                    self.api.reconcile()   # republish any message whose wake failed and was never retried
+                except Exception as e:  # noqa: BLE001
+                    log("reconcile-failed", error=type(e).__name__)
+                try:
+                    self.heartbeat()
+                except Exception as e:  # noqa: BLE001
+                    log("heartbeat-failed", error=type(e).__name__)
+                next_reconcile = time.monotonic() + reconcile_every
+            try:
+                self.run_once()
+                self.push_pending()
+                if self.peer_enabled:
+                    self.refresh_presence(force=False)   # a restarted sender is visible within seconds
+                    self.push_peer()
+                self.release_held()
+                backoff = 1
+            except Exception as e:  # noqa: BLE001
+                log("poll-error", error=type(e).__name__, backoff=backoff)
+                time.sleep(backoff)
+                backoff = min(60, backoff * 2)
+            wall, mono = time.time(), time.monotonic()
+            if (wall - last_wall) - (mono - last_mono) > 60:
+                log("clock-jump")   # sleep and wake: the next request opens a fresh connection anyway
+            last_wall, last_mono = wall, mono
+
+
+PEER_OPS = ("peer_send", "peer_reply", "peer_status")
+ADMIN_OPS = ("hello", "reload", "status")   # owner-only socket: the operator's machine, not a bound session
+PROTO = 1                                   # wire protocol integer; bumped only for incompatible socket changes
+
+
+def admin_op(daemon, req):
+    """hello: protocol and package version. status: who this daemon serves. reload: re-read agents.d."""
+    try:
+        op = req["op"]
+        if op == "hello":
+            return {"ok": True, "proto": PROTO, "pkg": PKG_VERSION}
+        if op == "status":
+            ids = dict(daemon.names)
+            return {"ok": True, "proto": PROTO, "pkg": PKG_VERSION, "peer": bool(daemon.peer_enabled),
+                    "agents": sorted(ids.values()),
+                    "up": sorted(n for a, n in ids.items() if _up(daemon.adapters.get(a)))}
+        return {"ok": True, **daemon.reload()}
+    except (ValueError, KeyError, TypeError, RuntimeError) as e:
+        return {"ok": False, "error": str(e)}
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": type(e).__name__}
+
+
+def _up(adapter):
+    try:
+        return bool(adapter and adapter.available())
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def peer_op(daemon, req):
+    """Session-bound peer operations. The token names the sender; a request can never choose one."""
+    try:
+        token = req.get("token")
+        if req["op"] == "peer_send":
+            mid, state = daemon.peer_send(token, req["to"], req["message"], req.get("send_id"))
+        elif req["op"] == "peer_reply":
+            mid, state = daemon.peer_reply(token, req["id"], req["message"])
+        else:
+            state, reason = daemon.peer_status(token, str(req["id"]))
+            return {"ok": True, "id": str(req["id"]), "state": state, "reason": reason}
+        return {"ok": True, "id": mid, "state": state}
+    except (ValueError, KeyError, TypeError) as e:
+        return {"ok": False, "error": str(e)}
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": type(e).__name__}
+
+
+def serve_socket(daemon, path):
+    """Owner-only unix socket for local harness tools. One JSON request per connection:
+    {"op": "reply", "id": <mailbox id>, "message": <text>} -> {"ok": true, "hub_seq": n, "state": ...}."""
+    path = Path(path)
+    if not path.parent.exists():
+        path.parent.mkdir(parents=True, mode=0o700)
+    if path.exists() or path.is_symlink():
+        probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        try:
+            probe.connect(str(path))
+            probe.close()
+            raise RuntimeError(f"another daemon is already serving {path}")
+        except OSError:
+            path.unlink()   # stale socket from a previous run
+    srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    old = os.umask(0o177)
+    try:
+        srv.bind(str(path))
+    finally:
+        os.umask(old)
+    os.chmod(path, 0o600)
+    srv.listen(8)
+
+    def one(conn):
+        with conn:
+            conn.settimeout(30)
+            buf = b""
+            while not buf.endswith(b"\n") and len(buf) < REQ_MAX:
+                chunk = conn.recv(4096)
+                if not chunk:
+                    break
+                buf += chunk
+            try:
+                req = json.loads(buf or b"{}")
+                if not isinstance(req, dict):
+                    raise ValueError("request must be an object")
+                if req.get("op") == "reply":
+                    seq, state = daemon.accept_reply(str(req["id"]), req["message"])
+                elif req.get("op") == "send":
+                    seq, state = daemon.send_as(req["from"], req["to"], req["message"], req.get("send_id"))
+                elif req.get("op") in PEER_OPS:
+                    out = peer_op(daemon, req)
+                    conn.sendall(json.dumps(out).encode() + b"\n")
+                    return
+                elif req.get("op") in ADMIN_OPS:
+                    out = admin_op(daemon, req)
+                    conn.sendall(json.dumps(out).encode() + b"\n")
+                    return
+                else:
+                    raise ValueError("unsupported op")
+                out = {"ok": True, "hub_seq": seq, "state": state}
+            except (ValueError, KeyError, TypeError) as e:
+                out = {"ok": False, "error": str(e)}
+            except Exception as e:  # noqa: BLE001
+                out = {"ok": False, "error": type(e).__name__}
+            conn.sendall(json.dumps(out).encode() + b"\n")
+
+    def loop():
+        while True:
+            try:
+                conn, _ = srv.accept()
+                threading.Thread(target=one, args=(conn,), daemon=True).start()
+            except Exception as e:  # noqa: BLE001
+                log("socket-accept-error", error=type(e).__name__)
+                time.sleep(1)
+    threading.Thread(target=loop, daemon=True).start()
+    return srv
+
+
+def default_spool():
+    return f"/tmp/ab-spool-{os.getuid()}"
+
+
+def serve_spool(daemon, path, interval=1.0, once=False):
+    """Sandbox fallback for harness tools that may not open a unix socket (Codex's sandbox denies it).
+
+    A request is <name>.json = {"op": "reply", "id", "message"}, written atomically (tmp then rename) into an
+    owner-only directory. The answer is <name>.out with the same JSON the socket returns.
+    """
+    d = Path(path)
+    d.mkdir(mode=0o700, exist_ok=True)
+    st = d.stat()
+    if st.st_uid != os.getuid() or st.st_mode & 0o077:
+        raise RuntimeError(f"spool {d} must be owned by this user with mode 0700")
+
+    def sweep():
+        for f in sorted(d.glob("*.json")):
+            out = f.with_suffix(".out")
+            try:
+                if f.is_symlink() or f.stat().st_size > REQ_MAX:
+                    raise ValueError("request too large or not a regular file")
+                req = json.loads(f.read_text())
+                if isinstance(req, dict) and req.get("op") in PEER_OPS:
+                    res = peer_op(daemon, req)
+                elif not isinstance(req, dict) or req.get("op") != "reply":
+                    raise ValueError("unsupported op")
+                else:
+                    seq, state = daemon.accept_reply(str(req["id"]), req["message"])
+                    res = {"ok": True, "hub_seq": seq, "state": state}
+            except (ValueError, KeyError, TypeError, AttributeError) as e:
+                res = {"ok": False, "error": str(e)}
+            except Exception as e:  # noqa: BLE001
+                log("spool-error", error=type(e).__name__)
+                continue   # transient: leave the request for the next sweep
+            tmp = out.with_suffix(".tmp")
+            tmp.write_text(json.dumps(res))
+            tmp.replace(out)
+            f.unlink(missing_ok=True)
+
+    if once:
+        sweep()
+        return None
+
+    def loop():
+        while True:
+            try:
+                sweep()
+            except Exception as e:  # noqa: BLE001
+                log("spool-error", error=type(e).__name__)
+            time.sleep(interval)
+    t = threading.Thread(target=loop, daemon=True)
+    t.start()
+    return t
+
+
+def stage_token(path, token):
+    """Write the token to a unique owner-only temp file next to path. Returns (path, temp)."""
+    import tempfile
+    path = Path(os.path.expanduser(path))
+    path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".bind-", suffix=".tmp")   # O_EXCL, mode 0600, unique
+    ok = False
+    try:
+        data = token.encode()
+        while data:   # os.write may write fewer bytes than asked without raising
+            data = data[os.write(fd, data):]
+        os.fsync(fd)
+        ok = True
+    finally:
+        try:
+            os.close(fd)
+        except OSError:
+            ok = False
+            raise
+        finally:
+            if not ok:
+                Path(tmp).unlink(missing_ok=True)   # never leave a raw token behind
+    return path, tmp
+
+
+def write_token(path, token):
+    """Owner-only, written atomically. The token is never printed."""
+    path, tmp = stage_token(path, token)
+    try:
+        os.replace(tmp, path)   # replaces a symlink at path itself rather than writing through it
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+    return path
+
+
+def agents_dir(cfg, cfg_path):
+    return Path(os.path.expanduser(cfg.get("agents_d") or (Path(cfg_path).resolve().parent / "agents.d")))
+
+
+def load_agents(cfg_path):
+    """bridged.json agents plus agents.d/<name>.json drop-ins. Returns (specs by name, drop-in names).
+
+    A drop-in is one JSON object (the adapter spec) in a file named <name>.json. It can never replace a
+    name already in bridged.json, and a malformed file is skipped with a log line, never fatal."""
+    cfg = json.loads(Path(cfg_path).read_text())
+    specs = dict(cfg.get("agents", {}))
+    dropins = set()
+    d = agents_dir(cfg, cfg_path)
+    if d.is_dir():
+        for f in sorted(d.glob("*.json")):
+            name = f.stem
+            try:
+                if f.is_symlink() or f.stat().st_size > REQ_MAX or not NAME_RE.match(name):
+                    raise ValueError("bad file")
+                spec = json.loads(f.read_text())
+                if not isinstance(spec, dict) or "adapter" not in spec:
+                    raise ValueError("not an adapter spec")
+            except (OSError, ValueError) as e:
+                log("dropin-skipped", file=f.name, error=type(e).__name__)
+                continue
+            if name in cfg.get("agents", {}):
+                log("dropin-ignored", name=name, reason="already in bridged.json")
+                continue
+            specs[name] = spec
+            dropins.add(name)
+    return specs, dropins
+
+
+def bind_agent(cfg_path, name, out=None):
+    """Bind (or rebind) one local session. Offline: it uses the agent ID the running daemon registered, and
+    fences out every earlier binding of that agent. Returns {bound, agent_id, generation, token_file}."""
+    cfg = json.loads(Path(cfg_path).read_text())
+    if name not in load_agents(cfg_path)[0]:
+        raise SystemExit(f"{name!r} is not an agent in {cfg_path} or its agents.d")
+    ledger = Ledger(Path(os.path.expanduser(cfg.get("ledger", "~/.grok-bridge/bridged.db"))))
+    agent_id = ledger.known_agent(name)
+    if not agent_id:
+        raise SystemExit(f"{name!r} has no registered agent ID yet; start the daemon once first")
+    import secrets
+    token = secrets.token_urlsafe(32)
+    # Stage the file, switch the ledger, then publish the file. A failed stage or ledger bind leaves the
+    # current session working. A failed publish after the bind has already revoked the old binding: the
+    # temp file is removed and the operator must bind again.
+    path, tmp = stage_token(out or f"~/.grok-bridge/run/bind/{name}.token", token)
+    try:
+        _, gen = ledger.bind(name, agent_id, token)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+    try:
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)   # never leave a raw token behind
+        raise SystemExit(f"bound generation {gen} but could not write {path}; fix the path and bind again")
+    return {"bound": name, "agent_id": agent_id, "generation": gen, "token_file": str(path)}
+
+
+def bind_cli(cfg_path, name, out=None):
+    """bridged.py bind <config> <agent> [token-file]"""
+    print(json.dumps(bind_agent(cfg_path, name, out)))
+
+
+def main(argv=None):
+    argv = list(argv if argv is not None else sys.argv[1:])
+    if argv[:1] == ["bind"]:
+        return bind_cli(*argv[1:4])
+    cfg_path = Path((argv or [os.path.expanduser("~/.grok-bridge/bridged.json")])[0])
+    cfg = json.loads(cfg_path.read_text())
+    creds = load_credentials(cfg.get("aws_profile", "agent-bridge-daemon"))
+    key = Path(os.path.expanduser(cfg["hub_key_file"])).read_text().strip()
+    api = Api(cfg["api"], key)
+    # Config is keyed by agent name. Registering routes each one to this daemon and returns its agent_id,
+    # which is what message rows carry. Register before sending, so new messages are stamped daemon.
+    specs, dropins = load_agents(cfg_path)
+    names = {api.register(name): name for name in specs}
+    adapters = {aid: build_adapter(specs[name]) for aid, name in names.items()}
+    ledger = Ledger(Path(os.path.expanduser(cfg.get("ledger", "~/.grok-bridge/bridged.db"))))
+    ledger.remember_agents(names)
+    d = Daemon(Sqs(cfg["queue_url"], cfg.get("region", "us-east-1"), creds), api,
+               ledger, adapters, cfg["tenant"], reply_cmd=cfg.get("reply_command"), names=names,
+               peer_enabled=cfg.get("peer") is True, peers=cfg.get("peers"))
+    d.specs = dict(specs)
+    d.dropins = set(dropins)
+    d.reload_source = lambda: load_agents(cfg_path)
+    sock = os.path.expanduser(cfg.get("socket", "~/.grok-bridge/run/bridge.sock"))
+    serve_socket(d, sock)
+    spool = os.path.expanduser(cfg["spool"]) if cfg.get("spool") else None   # opt-in sandbox fallback
+    if spool:
+        try:
+            serve_spool(d, spool)
+        except Exception as e:  # noqa: BLE001
+            log("spool-disabled", error=str(e))
+            spool = None
+    log("start", agents=sorted(adapters), socket=sock, spool=spool)
+    d.run()
+
+
+if __name__ == "__main__":
+    main()

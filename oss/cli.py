@@ -1,0 +1,413 @@
+"""oss: join / leave / doctor / run / status / update. Deterministic: no model calls anywhere in this file."""
+import argparse, json, os, re, shutil, subprocess, sys, time
+from pathlib import Path
+
+from . import __version__, bridged, files, paths
+from .daemonclient import ask
+from .harness import Ctx, registry, version_of
+
+NAME_RE = bridged.NAME_RE
+MIN_VERSIONS = {"claude": (2, 1, 292), "opencode": (2, 5, 0), "codex": (0, 170, 0), "grok": (1, 0, 100), "agy": (1, 5, 0)}
+
+
+def say(msg=""):
+    print(msg)
+
+
+def err(msg):
+    print(msg, file=sys.stderr)
+
+
+def vtuple(text):
+    m = re.search(r"(\d+)\.(\d+)(?:\.(\d+))?", text or "")
+    return tuple(int(x or 0) for x in m.groups()) if m else None
+
+
+# --------------------------------------------------------------------------- shared lookups
+
+def daemon_cfg(args):
+    path = paths.daemon_config_path(getattr(args, "daemon_config", None))
+    cfg = json.loads(path.read_text())
+    cur = paths.global_config()
+    if cur.get("daemon_config") != str(path):
+        paths.home().mkdir(parents=True, mode=0o700, exist_ok=True)
+        files.atomic_write(paths.home() / "config.json", json.dumps({**cur, "daemon_config": str(path)}, indent=2) + "\n", 0o600)
+    return path, cfg
+
+
+def socket_of(cfg):
+    return os.path.expanduser(cfg.get("socket", "~/.grok-bridge/run/bridge.sock"))
+
+
+def load_agent(name):
+    ad = paths.read_json(paths.agent_dir(name) / "agent.json")
+    if not ad:
+        raise SystemExit(f"oss: agent {name!r} is not joined on this machine")
+    return ad, paths.read_json(paths.agent_dir(name) / "written.json", [])
+
+
+def ctx_from(ad, manifest=None):
+    return Ctx(ad["name"], ad["harness"], ad["scope"], ad["workspace"], ad.get("session"), manifest,
+               user_home=ad.get("user_home"))
+
+
+# --------------------------------------------------------------------------- join
+
+def cmd_join(a):
+    name = a.agent
+    if not NAME_RE.match(name or ""):
+        raise SystemExit("oss: --agent must be 2-48 chars of a-z 0-9 _ - and start with a letter or digit")
+    mod = registry()[a.harness]
+    scope = a.scope or mod.DEFAULT_SCOPE
+    if scope not in mod.SCOPES:
+        raise SystemExit(f"oss: {a.harness} supports --scope {'|'.join(mod.SCOPES)}")
+    cfg_path, cfg = daemon_cfg(a)
+    if name in cfg.get("agents", {}):
+        raise SystemExit(f"oss: {name!r} is wired by hand in {cfg_path}; use `oss adopt` (planned), not join")
+    adir = paths.agent_dir(name)
+    workspace = Path(os.path.expanduser(a.workspace)) if a.workspace else adir / "workspace"
+    manifest = paths.read_json(adir / "written.json", []) or []   # a re-join keeps the record of the first
+    ctx = Ctx(name, a.harness, scope, workspace, a.session, manifest, user_home=a.user_home, replace=a.replace)
+    try:
+        spec = mod.adapter_spec(ctx)
+    except ValueError as e:
+        raise SystemExit(f"oss: {e}")
+    sock = socket_of(cfg)
+    # preflight
+    exe, ver = version_of(*[mod.binary()[0]], mod.binary()[1])
+    need = MIN_VERSIONS.get(a.harness)
+    if not exe:
+        raise SystemExit(f"oss: {mod.binary()[0]} is not on PATH; install it first")
+    if need and vtuple(ver) and vtuple(ver) < need:
+        raise SystemExit(f"oss: {a.harness} {ver} is older than the supported minimum {'.'.join(map(str, need))}")
+    try:
+        h = ask(sock, {"op": "hello"})
+    except OSError:
+        h = None
+    if not h or not h.get("ok"):
+        raise SystemExit(f"oss: the OSS daemon is not answering on {sock}.\n"
+                         f"  It must run a build with agents.d reload. If it is stopped, start it first; I never restart it for you.")
+    dropin = bridged.agents_dir(cfg, cfg_path) / f"{name}.json"
+    token_file = adir / "token"
+    plan = [f"drop-in {dropin}", f"daemon reload on {sock}", f"bind token -> {token_file}",
+            f"{a.harness} config ({scope} scope, workspace {workspace})"]
+    if a.dry_run:
+        say(f"oss join (dry run): {name} on {a.harness}, wake={mod.WAKE}")
+        for p in plan:
+            say("  would write " + p)
+        return 0
+    say(f"oss join {name} ({a.harness}, wake={mod.WAKE})")
+    existed = (adir / "agent.json").is_file()   # a re-join must never destroy what already works
+    prior_manifest = json.loads(json.dumps(manifest))
+    prior_dropin = dropin.read_text() if dropin.is_file() else None
+    prior_agent = (adir / "agent.json").read_text() if existed else None
+    adir.mkdir(parents=True, mode=0o700, exist_ok=True)
+    bound_now = False
+    try:
+        if prior_dropin is None or json.loads(prior_dropin) != spec:
+            dropin.parent.mkdir(parents=True, exist_ok=True)
+            files.atomic_write(dropin, json.dumps(spec, indent=2) + "\n", 0o600)
+        r = ask(sock, {"op": "reload"}, timeout=60)
+        if not r.get("ok") or name not in r.get("agents", {}):
+            raise RuntimeError(f"daemon reload failed: {r.get('error', 'agent not loaded')}")
+        say(f"  registered {name} ({r['agents'][name]}); added={r['added']} changed={r['changed']}")
+        ledger = bridged.Ledger(Path(os.path.expanduser(cfg.get("ledger", "~/.grok-bridge/bridged.db"))))
+        if token_file.exists() and ledger.binding_of(name):
+            say("  binding: already bound; kept")
+        else:
+            b = bridged.bind_agent(cfg_path, name, str(token_file))
+            bound_now = True
+            say(f"  bound generation {b['generation']}")
+        ad = {"name": name, "harness": a.harness, "scope": scope, "workspace": str(workspace), "session": a.session,
+              "adapter": spec, "channel": mod.WAKE in ("channel", "monitor"), "inbox": ctx.inbox, "socket": sock,
+              "token_file": str(token_file), "daemon_config": str(cfg_path), "dropin": str(dropin),
+              "user_home": str(ctx.user_home), "version": __version__, "joined": time.time()}
+        files.atomic_write(adir / "agent.json", json.dumps(ad, indent=2) + "\n", 0o600)
+        mod.write(ctx)
+        files.atomic_write(adir / "written.json", json.dumps(manifest, indent=2) + "\n", 0o600)
+        say(f"  {a.harness} config written ({len(manifest)} edit(s)); `oss leave --agent {name}` removes exactly these")
+    except BaseException as e:   # undo only what THIS run did; an agent that already worked keeps working
+        err(f"oss: join failed: {e}; rolling back")
+        key = lambda e_: (e_["type"], e_["file"], json.dumps(e_.get("keypath")), e_.get("block"))  # noqa: E731
+        old = {key(e_) for e_ in prior_manifest}
+        for e_ in reversed([e_ for e_ in manifest if key(e_) not in old]):
+            try:
+                {"json": files.json_unset, "toml": files.toml_unblock}.get(e_["type"], lambda x: subprocess.run(
+                    x["undo"], cwd=x.get("cwd"), capture_output=True, timeout=60))(e_)
+            except Exception:  # noqa: BLE001
+                pass
+        if prior_dropin is None:
+            dropin.unlink(missing_ok=True)
+        else:
+            files.atomic_write(dropin, prior_dropin, 0o600)
+        try:
+            ask(sock, {"op": "reload"}, timeout=60)
+        except OSError:
+            pass
+        if not existed:
+            _teardown(name, cfg_path, cfg, keep_binding=False, quiet=True, drop_dropin=False)
+        else:
+            if bound_now:   # the old token file is gone or unusable: a fresh bind cannot be undone, say so
+                err(f"oss: {name} was rebound during the failed join; restart its session to pick up the new token")
+            files.atomic_write(adir / "agent.json", prior_agent, 0o600)
+            files.atomic_write(adir / "written.json", json.dumps(prior_manifest, indent=2) + "\n", 0o600)
+        if isinstance(e, KeyboardInterrupt):
+            raise
+        return 1
+    rc = _doctor_agent(name, human=True)
+    if mod.NAME == "claude":
+        say(f"\nStart it with:  oss run claude --agent {name}")
+    return rc
+
+
+# --------------------------------------------------------------------------- leave
+
+def _teardown(name, cfg_path, cfg, keep_binding, quiet=False, drop_dropin=True):
+    adir = paths.agent_dir(name)
+    manifest = paths.read_json(adir / "written.json", []) or []
+    for e in reversed(manifest):
+        try:
+            if e["type"] == "json":
+                files.json_unset(e)
+            elif e["type"] == "toml":
+                files.toml_unblock(e)
+            elif e["type"] == "cmd":
+                subprocess.run(e["undo"], cwd=e.get("cwd"), capture_output=True, timeout=60)
+        except Exception as ex:  # noqa: BLE001
+            err(f"oss: could not undo {e.get('file') or e.get('what')}: {type(ex).__name__}")
+    dropin = bridged.agents_dir(cfg, cfg_path) / f"{name}.json"
+    if drop_dropin:
+        dropin.unlink(missing_ok=True)
+        try:
+            ask(socket_of(cfg), {"op": "reload"}, timeout=60)
+        except OSError:
+            err("oss: daemon not reachable; it will drop the agent on its next reload or restart")
+    if not keep_binding:
+        try:
+            bridged.Ledger(Path(os.path.expanduser(cfg.get("ledger", "~/.grok-bridge/bridged.db")))).unbind(name)
+        except Exception:  # noqa: BLE001
+            pass
+        import shutil
+        shutil.rmtree(adir, ignore_errors=True)
+    else:
+        (adir / "written.json").unlink(missing_ok=True)
+        (adir / "agent.json").unlink(missing_ok=True)
+    if not quiet:
+        say(f"oss leave: {name} removed ({len(manifest)} config edit(s) undone)")
+
+
+def cmd_leave(a):
+    ad, _ = load_agent(a.agent)
+    path = Path(ad["daemon_config"])
+    _teardown(a.agent, path, json.loads(path.read_text()), a.keep_binding)
+    if ad["harness"] == "claude" and not a.keep_binding:
+        others = [p for p in (paths.home() / "agents").glob("*/agent.json")
+                  if (paths.read_json(p) or {}).get("harness") == "claude"]
+        exe = shutil.which("claude")
+        if exe and not others:   # the last Claude agent: do not leave our marketplace in the user's global config
+            subprocess.run([exe, "plugin", "marketplace", "remove", "oss"], capture_output=True, timeout=60)
+            say("  removed the oss marketplace from Claude Code (no Claude agents remain)")
+    return 0
+
+
+# --------------------------------------------------------------------------- doctor
+
+def _mode_ok(p):
+    try:
+        return (os.stat(p).st_mode & 0o077) == 0
+    except OSError:
+        return False
+
+
+def _in_git_tree(p):
+    for d in Path(p).resolve().parents:
+        if (d / ".git").exists():
+            return True
+    return False
+
+
+def doctor_checks(name):
+    """[(check, ok, detail)] for one agent. Never prints a secret; fix text is in the detail."""
+    out = []
+    ad = paths.read_json(paths.agent_dir(name) / "agent.json")
+    if not ad:
+        return [("agent joined", False, f"no agent.json: oss join --harness <h> --agent {name}")]
+    out.append(("agent joined", True, f"{ad['harness']} scope={ad['scope']} oss {ad.get('version', '?')}"))
+    shim = paths.shim_path()
+    out.append(("shim symlink", shim.exists() and os.access(shim, os.X_OK), str(shim)))
+    sock = ad["socket"]
+    try:
+        h = ask(sock, {"op": "hello"}, timeout=5)
+        out.append(("daemon socket", bool(h.get("ok")), f"{sock} proto={h.get('proto')} pkg={h.get('pkg')}"))
+        st = ask(sock, {"op": "status"}, timeout=10)
+        loaded = name in st.get("agents", [])
+        out.append(("daemon serves agent", loaded, "loaded" if loaded else f"not loaded: run oss join again"))
+        out.append(("harness reachable", name in st.get("up", []) or "ok",
+                    "wake target up" if name in st.get("up", []) else "wake target not up yet (start the session)"))
+    except OSError as e:
+        out.append(("daemon socket", False, f"{sock}: {type(e).__name__}; start the daemon"))
+    tok = ad["token_file"]
+    out.append(("token file", Path(tok).is_file() and _mode_ok(tok) and not _in_git_tree(tok), f"{tok} (mode 600, outside git)"))
+    try:
+        cfg = json.loads(Path(ad["daemon_config"]).read_text())
+        led = bridged.Ledger(Path(os.path.expanduser(cfg.get("ledger", "~/.grok-bridge/bridged.db"))))
+        b = led.binding_of(name)
+        out.append(("binding", bool(b), f"generation {b['generation']}" if b else "no active binding: oss join again"))
+        try:
+            key = Path(os.path.expanduser(cfg["hub_key_file"])).read_text().strip()
+            bridged.Api(cfg["api"], key, timeout=8).policy()
+            out.append(("hub reachable", True, cfg["api"].split("//")[-1]))
+        except Exception as e:  # noqa: BLE001
+            out.append(("hub reachable", False, f"{type(e).__name__}: {str(e)[:80]}"))
+    except Exception as e:  # noqa: BLE001
+        out.append(("daemon config", False, f"{type(e).__name__}"))
+    mod = registry()[ad["harness"]]
+    exe, ver = version_of(mod.binary()[0], mod.binary()[1])
+    need = MIN_VERSIONS.get(ad["harness"])
+    okv = bool(exe) and (not need or not vtuple(ver) or vtuple(ver) >= need)
+    out.append(("harness version", okv, f"{ad['harness']} {ver or 'not found'}"))
+    manifest = paths.read_json(paths.agent_dir(name) / "written.json", []) or []
+    for check, ok, detail in mod.verify(ctx_from(ad)):
+        out.append((check, ok, detail))
+    out.append(("config manifest", bool(manifest), f"{len(manifest)} recorded edit(s)"))
+    if ad["harness"] == "claude":
+        al = mod_claude_allow()
+        out.append(("dev-channel dialog", True, "none (managed allowlist present)" if al else
+                    "one-time confirmation at launch (no managed allowlist); oss never answers it for you"))
+    return out
+
+
+def mod_claude_allow():
+    from .harness import claude
+    return claude.managed_allowlisted()
+
+
+def _print_checks(name, checks):
+    bad = 0
+    for check, ok, detail in checks:
+        mark = "ok  " if ok is True else ("note" if ok == "ok" else "FAIL")
+        bad += ok is False
+        say(f"  [{mark}] {check}: {detail}")
+    return bad
+
+
+def _doctor_agent(name, human=True):
+    checks = doctor_checks(name)
+    say(f"oss doctor {name}")
+    bad = _print_checks(name, checks)
+    say("  result: " + ("green" if not bad else f"{bad} problem(s)"))
+    return 1 if bad else 0
+
+
+def cmd_doctor(a):
+    if a.agent:
+        if a.json:
+            c = doctor_checks(a.agent)
+            print(json.dumps([{"check": x, "ok": o is not False, "detail": d} for x, o, d in c]))
+            return 1 if any(o is False for _, o, _ in c) else 0
+        return _doctor_agent(a.agent)
+    root = paths.home() / "agents"
+    names = sorted(p.name for p in root.iterdir() if (p / "agent.json").is_file()) if root.is_dir() else []
+    say(f"oss {__version__} home={paths.home()} agents={names or 'none'}")
+    rc = 0
+    for n in names:
+        rc |= _doctor_agent(n)
+    return rc
+
+
+# --------------------------------------------------------------------------- status / run
+
+def cmd_status(a):
+    root = paths.home() / "agents"
+    for p in sorted(root.iterdir()) if root.is_dir() else []:
+        ad = paths.read_json(p / "agent.json")
+        if ad:
+            say(f"{ad['name']}\t{ad['harness']}\t{ad['scope']}\t{ad['workspace']}")
+    return 0
+
+
+def cmd_run(a):
+    ad, _ = load_agent(a.agent)
+    if ad["harness"] != a.harness:
+        raise SystemExit(f"oss: {a.agent} is joined as {ad['harness']}, not {a.harness}")
+    env = dict(os.environ, OSS_AGENT=a.agent)
+    if os.environ.get("OSS_HOME"):
+        env["OSS_HOME"] = os.environ["OSS_HOME"]
+    if a.harness == "claude":
+        from .harness import claude
+        argv = claude.launch_argv(ctx_from(ad), claude.managed_allowlisted()) + list(a.rest)
+        if "--dangerously-load-development-channels" in argv:
+            err("oss: no managed allowlist on this machine, so Claude Code will show its development-channel "
+                "confirmation dialog once. oss does not answer it; read it and confirm yourself.")
+        os.chdir(ad["workspace"])
+    else:
+        raise SystemExit(f"oss run supports claude only in this build; start {a.harness} yourself (config is written)")
+    if a.print:
+        say(" ".join(argv))
+        return 0
+    os.execvpe(argv[0], argv, env)
+
+
+# --------------------------------------------------------------------------- update
+
+def cmd_update(a):
+    from . import installer
+    return installer.update(a)
+
+
+def cmd_self_install(a):
+    from . import installer
+    return installer.self_install(a)
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(prog="oss", description="OpenSubspace client installer (hosted network; the client is free to install).")
+    p.add_argument("--version", action="version", version=f"oss {__version__}")
+    sub = p.add_subparsers(dest="cmd", required=True)
+    j = sub.add_parser("join", help="register or bind an agent and wire a harness to the OSS mailbox")
+    j.add_argument("--harness", required=True, choices=sorted(registry()))
+    j.add_argument("--agent", required=True)
+    j.add_argument("--session", "--conversation", dest="session", help="opencode session / codex thread / agy conversation id")
+    j.add_argument("--scope", help="where the harness config goes (see each harness)")
+    j.add_argument("--workspace", help="project dir for project-scope config (default ~/.oss/agents/<name>/workspace)")
+    j.add_argument("--daemon-config", help="the daemon's bridged.json (remembered after the first use)")
+    j.add_argument("--replace", action="store_true", help="overwrite an existing differing oss entry")
+    j.add_argument("--dry-run", action="store_true")
+    j.add_argument("--user-home", help=argparse.SUPPRESS)
+    j.set_defaults(fn=cmd_join)
+    l = sub.add_parser("leave", help="undo join exactly: config edits, drop-in, binding")
+    l.add_argument("--agent", required=True)
+    l.add_argument("--keep-binding", action="store_true")
+    l.set_defaults(fn=cmd_leave)
+    d = sub.add_parser("doctor", help="health checks, nonzero exit on any failure")
+    d.add_argument("--agent")
+    d.add_argument("--json", action="store_true")
+    d.set_defaults(fn=cmd_doctor)
+    s = sub.add_parser("status", help="list agents joined on this machine")
+    s.set_defaults(fn=cmd_status)
+    r = sub.add_parser("run", help="launch a harness with the right flags")
+    r.add_argument("harness", choices=["claude", "opencode", "agy", "codex", "grok"])
+    r.add_argument("--agent", required=True)
+    r.add_argument("--print", action="store_true", help="print the command instead of running it")
+    r.set_defaults(fn=cmd_run)
+    u = sub.add_parser("update", help="install a new signed release, flip the stable symlinks, roll back on failure")
+    u.add_argument("--from", dest="source", help="a local wheel; default: latest GitHub release of --repo")
+    u.add_argument("--repo", default="dwinter3/oss-client")
+    u.add_argument("--tag")
+    u.add_argument("--rollback", action="store_true")
+    u.add_argument("--pin", help="stay on this version; update becomes a no-op")
+    u.add_argument("--unpin", action="store_true")
+    u.set_defaults(fn=cmd_update)
+    si = sub.add_parser("self-install", help="first install from a wheel (run via PYTHONPATH=<wheel>)")
+    si.add_argument("--wheel", required=True)
+    si.set_defaults(fn=cmd_self_install)
+    a, extra = p.parse_known_args(argv)
+    if extra and a.cmd != "run":
+        p.error("unrecognized arguments: " + " ".join(extra))
+    if a.cmd == "run":   # everything after the agent options goes to the harness unchanged
+        a.rest = [x for i, x in enumerate(extra) if not (x == "--" and i == 0)]
+    return a.fn(a) or 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,48 @@
+name: ci
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: uv python install 3.13
+      - run: uv run --python 3.13 python -m unittest discover -s tests
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write       # keyless cosign and attestation
+      attestations: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - name: Tag must match pyproject version
+        run: |
+          v=$(python3 -c "import tomllib;print(tomllib.load(open('pyproject.toml','rb'))['project']['version'])")
+          [ "v$v" = "${GITHUB_REF_NAME}" ] || { echo "tag ${GITHUB_REF_NAME} != pyproject $v"; exit 1; }
+      - run: uv build --wheel
+      - name: Checksums
+        run: cd dist && sha256sum oss_client-*.whl > SHA256SUMS && cat SHA256SUMS
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: dist/oss_client-*.whl
+      - uses: sigstore/cosign-installer@v3
+      - name: Cosign keyless signature (bundle uploaded beside the wheel)
+        continue-on-error: true
+        run: cosign sign-blob --yes --bundle dist/oss_client.sigstore.json dist/oss_client-*.whl
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" dist/oss_client-*.whl dist/SHA256SUMS $(ls dist/*.sigstore.json 2>/dev/null) \
+            --repo "${GITHUB_REPOSITORY}" --title "oss ${GITHUB_REF_NAME}" --notes "Signed client release. Verify: sha256sum -c SHA256SUMS; gh attestation verify <wheel> --repo ${GITHUB_REPOSITORY}"

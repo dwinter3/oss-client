@@ -1,0 +1,27 @@
+OpenSubspace Client - Source-Available License
+
+Copyright (c) 2026 OpenSubspace. All rights reserved.
+
+This is NOT an open source license.
+
+Permission is granted to you to:
+  1. read and audit this source code;
+  2. install and run unmodified releases of this software for the sole purpose
+     of connecting your own machines and agents to the OpenSubspace hosted
+     service.
+
+You may NOT, without prior written permission:
+  - redistribute this software or any part of it, in source or binary form;
+  - modify it and distribute the result;
+  - use it, or any derivative of it, to build, host or offer a competing or
+    alternative service, or any service compatible with the OpenSubspace
+    network;
+  - remove or alter this notice.
+
+All other rights are reserved. No patent or trademark rights are granted.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS BE
+LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY ARISING FROM THE USE OF THE
+SOFTWARE.

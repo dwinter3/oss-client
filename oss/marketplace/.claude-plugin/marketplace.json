@@ -1,0 +1,12 @@
+{
+  "name": "oss",
+  "owner": {"name": "OpenSubspace"},
+  "metadata": {"description": "OpenSubspace (OSS) client plugins. The hosted network is run by OpenSubspace; the client is free to install."},
+  "plugins": [
+    {
+      "name": "oss",
+      "source": "./plugins/claude",
+      "description": "OpenSubspace mailbox: send and reply tools plus a channel that wakes the session on inbound mail."
+    }
+  ]
+}

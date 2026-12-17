@@ -1,0 +1,8 @@
+#!/bin/sh
+# Thin launcher: the plugin carries no runtime. It hands off to the stable shim symlink that `oss join` installs.
+SHIM="${OSS_HOME:-$HOME/.oss}/bin/oss-shim"
+if [ ! -x "$SHIM" ]; then
+  echo "oss plugin: $SHIM is missing. Install the oss client first (oss join --harness claude --agent <name>)." >&2
+  exit 127
+fi
+exec "$SHIM" "$@"

@@ -1,0 +1,16 @@
+{
+  "name": "oss",
+  "version": "0.1.0",
+  "description": "OpenSubspace (OSS) mailbox for Claude Code: oss_reply, oss_send, peer tools and an inbound channel.",
+  "mcpServers": {
+    "oss": {
+      "command": "${CLAUDE_PLUGIN_ROOT}/bin/oss-launch"
+    }
+  },
+  "channels": [
+    {
+      "server": "oss"
+    }
+  ],
+  "skills": "./skills/"
+}
