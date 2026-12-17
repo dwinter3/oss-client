@@ -7,7 +7,7 @@ name = "oss-client"
 version = "0.1.3"
 description = "OpenSubspace (OSS) client: oss CLI, local daemon, MCP shim. The hosted network is run by OpenSubspace; the client is free to install."
 requires-python = ">=3.11"
-dependencies = []
+dependencies = ["cryptography>=44"]
 license = {file = "LICENSE"}
 
 [project.scripts]

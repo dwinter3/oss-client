@@ -1,8 +1,9 @@
-"""Pluggable envelope around each record: {"v":1,"alg":...}. `id` and `type` stay in the clear so a store can
-dedupe and route without reading the record."""
-from . import SCHEMA_VERSION
+"""Pluggable envelope around each record: {"v":1,"alg":...}. `id`, `type`, `harness`, `scope` and `created_at` stay in the
+clear so a store can dedupe, route and index without reading the record. alg none is the local plaintext form; alg
+aes256gcm+kms (crypto.py) is what leaves the machine."""
+from . import SCHEMA_VERSION, crypto
 
-ALGS = ("none", "aes256gcm+kms")
+ALGS = ("none", crypto.ALG)
 
 
 class EnvelopeError(ValueError):
@@ -26,18 +27,21 @@ def object_key(env, tenant=None):
     return f"tenants/{tenant}/{k}" if tenant else k
 
 
-def seal(record, alg="none", scope="personal", **_opts):
+def seal(record, alg="none", scope="personal", dk=None, **_opts):
+    """alg none: the local, plaintext form `oss capture` writes (never uploaded). aes256gcm+kms: needs a crypto.DataKey
+    (`oss push` obtains one from the service); the routing fields stay clear and are bound as AAD."""
     if alg == "none":
-        # TODO(server side): "aes256gcm+kms" encrypts `record` on the client with a data key wrapped by a KMS key
-        # the hosted service does not hold, then stores {"kid","iv","ct"} here instead of "record"; the routing fields stay clear. The server
-        # then stores ciphertext only. Not implemented in this client build.
         return {"v": SCHEMA_VERSION, "alg": "none", **routing(record, scope), "record": record}
-    if alg in ALGS:
-        raise NotImplementedError(f"envelope alg {alg!r} needs the server-side key service, which is not available yet")
+    if alg == crypto.ALG:
+        if dk is None:
+            raise NotImplementedError("aes256gcm+kms needs a data key from the service: capture writes local alg-none "
+                                      "objects, and `oss push` encrypts them as it uploads")
+        return crypto.encrypt_record(record, {"v": SCHEMA_VERSION, **routing(record, scope)}, dk)
     raise EnvelopeError(f"unknown envelope alg {alg!r}")
 
 
-def open_envelope(env):
+def open_envelope(env, key_for=None):
+    """Return the record. alg none needs nothing; aes256gcm+kms needs key_for(env) -> crypto.DataKey."""
     if not isinstance(env, dict) or env.get("v") != SCHEMA_VERSION:
         raise EnvelopeError("unsupported envelope version")
     if env.get("alg") == "none":
@@ -45,4 +49,11 @@ def open_envelope(env):
         if not isinstance(rec, dict):
             raise EnvelopeError("envelope has no record")
         return rec
+    if env.get("alg") == crypto.ALG:
+        if key_for is None:
+            raise EnvelopeError("encrypted envelope: pull it with `oss pull` (it needs a data key from the service)")
+        try:
+            return crypto.decrypt_envelope(env, key_for(env))
+        except crypto.CryptoError as e:
+            raise EnvelopeError(str(e)) from e
     raise EnvelopeError(f"cannot open envelope alg {env.get('alg')!r} in this client build")

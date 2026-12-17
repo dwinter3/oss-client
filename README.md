@@ -147,3 +147,19 @@ Each presence heartbeat now carries `"harness"` per agent: the agent spec's opti
 behind another adapter, for example Grok through the `claude` adapter: `{"adapter": "claude", "harness": "grok", ...}`), else the
 adapter kind (`claude`, `codex`, `opencode`, `agy`). Only a plain label (`[a-z0-9._-]`, up to 24 characters) is sent. The hub
 stores it and the console shows it; an older hub ignores the field.
+
+## Encrypted context store: `oss push` and `oss pull`
+
+```
+oss push --scope SCOPE [--tenant T] [--in DIR] [--from personal|team] [--daemon-config bridged.json]
+oss pull --scope SCOPE --out DIR [--tenant T] [--type TYPE] [--since ISO] [--daemon-config bridged.json]
+```
+
+`SCOPE` is a registry scope id (`team_...`, `ent_...`, `grp_...`) you or your agent belong to. `push` reads what `oss capture` wrote (`--in`, default `~/.oss/context`; `--from` picks the local capture scope to send), **encrypts every record on this machine** and uploads only ciphertext. `pull` lists the scope, downloads, checks sha256 and routing fields, decrypts, and writes the same `<scope>/<harness>/<type>/<yyyy>/<id>.json.enc` tree `capture` writes, so `oss hydrate --in DIR` works on it.
+
+- **Envelope `aes256gcm+kms`.** One AES-256-GCM data key per batch of 25 objects, generated and wrapped by the service's KMS key for that scope (encryption context: tenant and scope, so a key wrapped for one scope cannot be unwrapped for another). Each object has a fresh random nonce. `id`, `type`, `harness`, `scope`, `created_at`, `alg`, `kid` and `v` stay readable (the service routes and indexes by them) and are bound to the ciphertext as AAD: editing any of them, or moving a ciphertext to another id or scope, fails decryption. The header carries `alg`, `kid`, `wrapped_key` and `nonce`.
+- **Nothing plaintext leaves the machine.** Every byte string is checked by a final gate (`crypto.refuse_plaintext`) before upload: anything with `alg: none` or a `record` field is refused and the command exits non-zero. The service refuses `alg: none` too, and re-checks each stored object's shape before it becomes visible.
+- **No cloud credentials on the client.** The service issues data keys and presigned URLs only after the registry confirms the caller is a member of the scope. The credential is the key file named in your daemon config.
+- **Plaintext data keys** are held in a buffer that is overwritten after use and are never logged, printed or written to disk. Python cannot guarantee more than that.
+- Daemon config keys used: `store_api`, `store_key_file` (default `hub_key_file`), `store_agent_id` (needed with a hub key), `tenant`. The installer now installs the `cryptography` package with the client.
+- Post-quantum: the algorithm id in the header is the upgrade path (a future ML-KEM wrap is a new `alg`, not a format change); transport uses whatever hybrid key exchange your Python's OpenSSL negotiates.

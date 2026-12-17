@@ -71,7 +71,7 @@ def install_wheel(wheel, version):
     root.mkdir(parents=True, mode=0o700)
     # Built in place: a venv records its own absolute path, so it must never be moved after creation.
     for argv in ([uv, "--managed-python", "venv", "--python", PY, str(root / "venv")],
-                 [uv, "pip", "install", "--python", str(root / "venv" / "bin" / "python"), "--no-deps", str(wheel)]):
+                 [uv, "pip", "install", "--python", str(root / "venv" / "bin" / "python"), str(wheel)]):   # with dependencies (cryptography, for push/pull)
         r = subprocess.run(argv, capture_output=True, text=True)
         if r.returncode:
             shutil.rmtree(root, ignore_errors=True)
