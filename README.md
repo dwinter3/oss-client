@@ -20,11 +20,11 @@ Needs `uv` (it provides the managed Python 3.13) and the `gh` CLI.
 
 ```
 mkdir -p /tmp/oss-dl
-gh release download v0.1.3 --repo dwinter3/oss-client --dir /tmp/oss-dl
+gh release download v0.1.4 --repo dwinter3/oss-client --dir /tmp/oss-dl
 cd /tmp/oss-dl
 shasum -a 256 -c SHA256SUMS
-gh attestation verify oss_client-0.1.3-py3-none-any.whl --repo dwinter3/oss-client
-python3 -I -c "import sys;w='/tmp/oss-dl/oss_client-0.1.3-py3-none-any.whl';sys.path.insert(0,w);from oss import cli;sys.exit(cli.main(['self-install','--wheel',w]))"
+gh attestation verify oss_client-0.1.4-py3-none-any.whl --repo dwinter3/oss-client
+python3 -I -c "import sys;w='/tmp/oss-dl/oss_client-0.1.4-py3-none-any.whl';sys.path.insert(0,w);from oss import cli;sys.exit(cli.main(['self-install','--wheel',w]))"
 export PATH="$HOME/.oss/bin:$PATH"
 ```
 
