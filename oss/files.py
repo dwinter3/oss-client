@@ -190,5 +190,59 @@ def toml_unblock(entry):
 def remove_entries(manifest):
     n = 0
     for e in reversed(manifest):
-        n += bool(json_unset(e) if e["type"] == "json" else toml_unblock(e))
+        n += bool({"json": json_unset, "mdblock": md_unblock}.get(e["type"], toml_unblock)(e))
     return n
+
+
+# --------------------------------------------------------------------------- markdown blocks (CLAUDE.md / AGENTS.md)
+
+def _md_markers(block):
+    return f"<!-- oss:{block} begin (managed by oss; do not edit) -->", f"<!-- oss:{block} end -->"
+
+
+def md_block(path, block, body, manifest=None):
+    """Write body between marker comments in a markdown file, replacing a previous block with the same name.
+    Idempotent: returns False (and does not touch the file) when the block is already identical."""
+    path = Path(path)
+    begin, end = _md_markers(block)
+    try:
+        text, existed = path.read_text(encoding="utf-8"), True
+    except FileNotFoundError:
+        text, existed = "", False
+    new_block = f"{begin}\n{body.strip()}\n{end}"
+    if begin in text and end in text:
+        i = text.index(begin)
+        j = text.index(end, i) + len(end)
+        if text[i:j] == new_block:
+            return False
+        out = text[:i] + new_block + text[j:]
+    else:
+        out = text + ("" if not text else ("\n" if text.endswith("\n\n") else ("\n\n" if text.endswith("\n") else "\n\n"))) + new_block + "\n"
+    bak = backup(path) if existed else None
+    atomic_write(path, out)
+    if manifest is not None:
+        prior = next((e for e in manifest if e["type"] == "mdblock" and e["file"] == str(path) and e["block"] == block), None)
+        _record(manifest, {"type": "mdblock", "file": str(path), "block": block,
+                           "created_file": prior["created_file"] if prior else not existed,
+                           "backup": prior.get("backup") if prior else bak})
+    return True
+
+
+def md_unblock(entry):
+    path = Path(entry["file"])
+    begin, end = _md_markers(entry["block"])
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return False
+    if begin not in text or end not in text:
+        return False
+    head, rest = text.split(begin, 1)
+    _, tail = rest.split(end, 1)
+    out = (head.rstrip("\n") + "\n\n" + tail.lstrip("\n")) if head.strip() and tail.strip() else \
+          ((head.rstrip("\n") + "\n") if head.strip() else tail.lstrip("\n"))
+    if not out.strip() and entry.get("created_file"):
+        path.unlink(missing_ok=True)
+    else:
+        atomic_write(path, out)
+    return True

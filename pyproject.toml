@@ -16,7 +16,7 @@ oss-shim = "oss.launch:shim_main"
 oss-bridged = "oss.bridged:main"
 
 [tool.setuptools]
-packages = ["oss", "oss.harness", "oss.viewers"]
+packages = ["oss", "oss.harness", "oss.viewers", "oss.sync"]
 
 [tool.setuptools.package-data]
 oss = ["ab-reply", "marketplace/.claude-plugin/*", "marketplace/plugins/claude/.claude-plugin/*",

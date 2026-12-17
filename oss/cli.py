@@ -1,4 +1,4 @@
-"""oss: join / leave / doctor / run / status / update. Deterministic: no model calls anywhere in this file."""
+"""oss: join / leave / doctor / run / status / capture / hydrate / update. Deterministic: no model calls anywhere in this file."""
 import argparse, json, os, re, shutil, subprocess, sys, time
 from pathlib import Path
 
@@ -171,6 +171,8 @@ def _teardown(name, cfg_path, cfg, keep_binding, quiet=False, drop_dropin=True):
                 files.json_unset(e)
             elif e["type"] == "toml":
                 files.toml_unblock(e)
+            elif e["type"] == "mdblock":
+                files.md_unblock(e)
             elif e["type"] == "cmd":
                 subprocess.run(e["undo"], cwd=e.get("cwd"), capture_output=True, timeout=60)
         except Exception as ex:  # noqa: BLE001
@@ -348,6 +350,48 @@ def cmd_run(a):
     os.execvpe(argv[0], argv, env)
 
 
+# --------------------------------------------------------------------------- capture / hydrate
+
+def cmd_capture(a):
+    from .sync import capture
+    try:
+        s = capture.capture(a.harness, a.out, user_home=a.user_home, scope=a.scope, since=a.since, full=a.full,
+                            agent=a.agent, projects=a.project, workspace=a.workspace, alg=a.alg)
+    except (ValueError, NotImplementedError) as e:
+        raise SystemExit(f"oss: {e}")
+    say(f"oss capture ({a.harness}, scope={s['scope']}{', full text' if s['full'] else ', summaries'}) -> {a.out}")
+    for t, n in s["records_total"].items():
+        say(f"  {t}: {n} ({s['records_added'][t]} new)")
+    red = s["redactions"]
+    say("  redactions: " + (", ".join(f"{k}={v}" for k, v in red.items()) if red else "none"))
+    say(f"  settings: {s['settings_denied']} permission-class key(s) never captured, "
+        f"{s['settings_not_allowlisted']} other key(s) not on the allowlist")
+    return 0
+
+
+def cmd_hydrate(a):
+    from .sync import hydrate
+    try:
+        if a.remove:
+            say(f"oss hydrate --remove: {'block removed' if hydrate.remove(a.harness, a.workspace) else 'no block found'}")
+            return 0
+        if not a.indir:
+            raise SystemExit("oss: hydrate needs --in DIR")
+        manifest, mpath = None, None
+        if a.agent:
+            load_agent(a.agent)
+            mpath = paths.agent_dir(a.agent) / "written.json"
+            manifest = paths.read_json(mpath, []) or []
+        s = hydrate.hydrate(a.harness, a.indir, a.workspace, manifest, include_own=a.include_own)
+        if mpath:
+            files.atomic_write(mpath, json.dumps(manifest, indent=2) + "\n", 0o600)
+    except (ValueError, NotImplementedError) as e:
+        raise SystemExit(f"oss: {e}")
+    say(f"oss hydrate ({a.harness}) -> {s['file']}: {'written' if s['changed'] else 'unchanged'}; "
+        f"{s['used']} record(s) used, {s['skipped_same_harness']} skipped (same harness), {s['truncated']} truncated")
+    return 0
+
+
 # --------------------------------------------------------------------------- update
 
 def cmd_update(a):
@@ -390,6 +434,26 @@ def main(argv=None):
     r.add_argument("--agent", required=True)
     r.add_argument("--print", action="store_true", help="print the command instead of running it")
     r.set_defaults(fn=cmd_run)
+    cp = sub.add_parser("capture", help="read a harness's local history, memory and settings into redacted JSONL records")
+    cp.add_argument("--harness", required=True, choices=["claude", "codex"])
+    cp.add_argument("--out", required=True, help="directory for <type>.jsonl and summary.json")
+    cp.add_argument("--scope", choices=["personal", "team"], default="personal")
+    cp.add_argument("--since", help="only newer than this: 7d, 12h, a date or an ISO time")
+    cp.add_argument("--full", action="store_true", help="keep full turn text (default: short excerpt, tool names, file refs)")
+    cp.add_argument("--agent", help="agent name recorded in provenance (default: the harness name)")
+    cp.add_argument("--project", action="append", help="claude: project dir name or workspace path (repeatable; default all)")
+    cp.add_argument("--workspace", help="project directory whose CLAUDE.md / AGENTS.md / project settings to read")
+    cp.add_argument("--alg", default="none", help="envelope algorithm (only 'none' in this build)")
+    cp.add_argument("--user-home", help=argparse.SUPPRESS)
+    cp.set_defaults(fn=cmd_capture)
+    hy = sub.add_parser("hydrate", help="write captured facts and conventions into CLAUDE.md or AGENTS.md in a marked block")
+    hy.add_argument("--harness", required=True, choices=["claude", "codex"])
+    hy.add_argument("--in", dest="indir", help="directory written by `oss capture`")
+    hy.add_argument("--workspace", required=True, help="directory holding the target CLAUDE.md / AGENTS.md")
+    hy.add_argument("--agent", help="record the block in this agent's manifest so `oss leave` removes it")
+    hy.add_argument("--include-own", action="store_true", help="also import records captured from this same harness")
+    hy.add_argument("--remove", action="store_true", help="remove the block instead")
+    hy.set_defaults(fn=cmd_hydrate)
     u = sub.add_parser("update", help="install a new signed release, flip the stable symlinks, roll back on failure")
     u.add_argument("--from", dest="source", help="a local wheel; default: latest GitHub release of --repo")
     u.add_argument("--repo", default="dwinter3/oss-client")
