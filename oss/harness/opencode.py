@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 
 from .. import files
-from . import run, version_of
+from . import etiquette, run, version_of
 
 NAME, WAKE, DEFAULT_SCOPE, SCOPES = "opencode", "session-api", "project", ("project", "user")
 
@@ -30,6 +30,7 @@ def entry(ctx):
 
 def write(ctx):
     files.json_set(config_path(ctx), ["mcp", "servers", "oss"], entry(ctx), ctx.manifest, replace=ctx.replace)
+    etiquette.write(ctx)
 
 
 def verify(ctx):
@@ -38,4 +39,4 @@ def verify(ctx):
         got = json.loads(p.read_text())["mcp"]["servers"]["oss"]
     except (OSError, ValueError, KeyError):
         return [("opencode config", False, f"{p}: mcp.servers.oss missing")]
-    return [("opencode config", got == entry(ctx), f"{p} mcp.servers.oss")]
+    return [("opencode config", got == entry(ctx), f"{p} mcp.servers.oss"), etiquette.check(ctx)]
