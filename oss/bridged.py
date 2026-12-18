@@ -88,7 +88,7 @@ def envelope(m, reply_cmd=None, peer_reply=False):
     if m.get("from_kind") == "agent":
         sender = f"peer {sender}"
         # Never advertise the bot reply path for peer mail. The bound session tool is the only return route.
-        reply_cmd = "peer" if peer_reply else None
+        reply_cmd = "peer" if peer_reply and not m.get("in_reply_to") else None
     to = _oneline(_defang(m.get("to") or "you"), 64)
     mark = "↩ reply from " if m.get("in_reply_to") else ""
     shown = f"unverified {sender}" if m.get("from_verified") is False else sender
@@ -419,6 +419,10 @@ class Ledger:
         if r[0] != raw:
             raise ValueError("id already used for a different peer message")
         return r[1], r[2]
+
+    def owns_peer(self, msg_id, binding):
+        return self.db.execute("SELECT 1 FROM peer_out WHERE id=? AND from_name=? AND generation=?",
+                               (msg_id, binding["name"], binding["generation"])).fetchone() is not None
 
     def peer_row(self, msg_id):
         r = self.db.execute("SELECT state, reason, tries, created FROM peer_out WHERE id=?", (msg_id,)).fetchone()
@@ -888,6 +892,22 @@ class Daemon:
         allowed = self._grants(fresh).get(src)
         return isinstance(allowed, list) and dst in allowed
 
+    def _live_request(self, parent_id, src, src_name, dst, dst_name):
+        """A result can only reverse a live original peer request, never another result."""
+        if not all(isinstance(v, str) and v for v in (parent_id, src, src_name, dst, dst_name)) or src == dst:
+            return False
+        p = self.api.get_message(parent_id)
+        if (not p or p.get("id") != parent_id or p.get("from_kind") != "agent" or p.get("route") != "daemon"
+                or p.get("in_reply_to") is not None or p.get("state") not in ("queued", "accepted", "delivered", "seen")
+                or (p.get("from_agent_id"), p.get("from"), p.get("agent_id"), p.get("to"))
+                != (src, src_name, dst, dst_name)):
+            return False
+        try:
+            exp = datetime.datetime.fromisoformat(p["expires_at"].replace("Z", "+00:00"))
+            return exp.tzinfo is not None and exp.timestamp() > self.now()
+        except (KeyError, AttributeError, ValueError, TypeError, OverflowError):
+            return False
+
     def _peer_admit(self, m, agent):
         """Delivery-time revalidation of a peer message: routing on, recipient bound, grant still live."""
         if not self.peer_enabled:
@@ -896,7 +916,14 @@ class Daemon:
         if not binding or binding["agent_id"] != agent:
             return "unbound", None
         try:
-            ok = self._granted(str(m.get("from_agent_id") or ""), agent, fresh=True)
+            src, dst = str(m.get("from_agent_id") or ""), agent
+            parent = m.get("in_reply_to")
+            if parent is not None:
+                if (m.get("to") != binding["name"]
+                        or not self._live_request(parent, agent, binding["name"], src, m.get("from"))):
+                    return "invalid-parent", None
+                src, dst = dst, src
+            ok = self._granted(src, dst, fresh=True)
         except Exception as e:  # noqa: BLE001
             log("policy-unavailable", error=type(e).__name__)
             return "policy-unavailable", None
@@ -916,7 +943,10 @@ class Daemon:
 
     def _queue_peer(self, s, body):
         try:
-            if not self._granted(s["agent_id"], body["to_agent_id"], fresh=True):
+            src, dst = s["agent_id"], body["to_agent_id"]
+            if "in_reply_to" in body:
+                src, dst = dst, src
+            if not self._granted(src, dst, fresh=True):
                 raise ValueError("peer not granted by the live policy")
         except ValueError:
             raise
@@ -967,7 +997,8 @@ class Daemon:
         if d["generation"] != s["generation"]:
             raise ValueError("stale session: this message was delivered to an earlier binding of this agent")
         m = self.api.get_message(parent_id)
-        if (not m or m.get("from_kind") != "agent" or m.get("route") != "daemon"
+        if (not m or m.get("id") != parent_id or m.get("in_reply_to") is not None
+                or m.get("from_kind") != "agent" or m.get("route") != "daemon"
                 or str(m.get("agent_id")) != s["agent_id"] or m.get("to") != s["name"]
                 or not m.get("from_agent_id") or not m.get("from")):
             raise ValueError("not a peer message for this session")
@@ -1001,13 +1032,30 @@ class Daemon:
         with self.peer_push_lock:
             return self._push_peer()
 
+    def _reply_authorized(self, body):
+        # Pending replies may outlive the worker binding or the original assignment.
+        if not self.peer_enabled or self.names.get(body["from_agent_id"]) != body["from_session"]:
+            return False
+        with self.lock:
+            binding = self.replies.binding_of(body["from_session"])
+            if (not binding or binding["agent_id"] != body["from_agent_id"]
+                    or not self.replies.owns_peer(body["id"], binding)):
+                return False
+        src, dst = body["to_agent_id"], body["from_agent_id"]
+        return (self._live_request(body["in_reply_to"], src, body["to"], dst, body["from_session"])
+                and self._granted(src, dst, fresh=True))
+
     def _push_peer(self):
         with self.lock:
             batch = self.replies.pending_peers(now=self.peer_clock())
         done = 0
         for mid, body in batch:
             try:
-                status, res = self.api.peer(body)
+                if "in_reply_to" in body and not self._reply_authorized(body):
+                    # Reconcile before denying in case an earlier attempt committed.
+                    status, res = 403, {"error": "peer not granted"}
+                else:
+                    status, res = self.api.peer(body)
             except Exception as e:  # noqa: BLE001
                 log("peer-push-failed", id=mid, error=type(e).__name__)
                 with self.lock:
@@ -1036,7 +1084,7 @@ class Daemon:
                     continue
                 if found:
                     state, reason = found, (None if found == "admitted" else "id holds a different message")
-                elif err == "peer not granted":
+                elif err in ("peer not granted", "invalid parent message"):
                     state = "denied"
                 else:
                     # Usually stale presence (a sender just restarted). Refresh it now rather than in 5 minutes,
