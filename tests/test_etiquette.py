@@ -108,3 +108,20 @@ class EtiquetteTests(Env):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ReplyFormatRuleTests(unittest.TestCase):
+    """Every harness reads the reply-format rule: skill text, tool descriptions, channel instructions, etiquette."""
+
+    def test_rule_is_in_every_place_a_model_reads_reply_guidance(self):
+        from pathlib import Path
+        from oss import oss_mcp
+        from oss.harness import etiquette
+        needle = "<STATUS> <TASK-ID>"
+        skill = Path(__file__).resolve().parents[1] / "oss/marketplace/plugins/claude/skills/oss-mailbox/SKILL.md"
+        self.assertIn(needle, skill.read_text(encoding="utf-8"))
+        self.assertIn(needle, oss_mcp.CHANNEL_INSTRUCTIONS)
+        for tool in oss_mcp.TOOLS + oss_mcp.PEER_TOOLS:
+            if tool["name"] in ("oss_reply", "oss_peer_reply"):
+                self.assertIn(needle, tool["description"])
+        self.assertIn(needle, etiquette.text("codex"))
