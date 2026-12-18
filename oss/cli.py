@@ -274,6 +274,15 @@ def doctor_checks(name):
     out.append(("config manifest", bool(manifest), f"{len(manifest)} recorded edit(s)"))
     if ad["harness"] == "claude":
         al = mod_claude_allow()
+        from . import launch
+        who, why = launch.infer_agent(ad["workspace"])
+        if who == name:
+            out.append(("OSS_AGENT at launch", "ok", f"a bare `claude` in the workspace infers {name} ({why}); "
+                        f"`oss run claude --agent {name}` sets it explicitly"))
+        else:
+            out.append(("OSS_AGENT at launch", False, f"a Claude session started without OSS_AGENT would not get {name}: "
+                        f"{why if who is None else f'it would pick {who}'}; start it with `oss run claude --agent {name}` "
+                        f"(a failed MCP start is cached for 15 minutes)"))
         out.append(("dev-channel dialog", True, "none (managed allowlist present)" if al else
                     "one-time confirmation at launch (no managed allowlist); oss never answers it for you"))
     return out

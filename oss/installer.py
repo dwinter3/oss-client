@@ -94,7 +94,7 @@ def _agents():
 def _smoke():
     r = subprocess.run([str(paths.home() / "bin" / "oss"), "--version"], capture_output=True, text=True, timeout=30)
     s = subprocess.run([str(paths.home() / "bin" / "oss-shim")], capture_output=True, text=True, timeout=30,
-                       env=dict(os.environ, OSS_AGENT=""))   # exits 2 with a message, proving the entry point imports
+                       env=dict(os.environ, OSS_AGENT="", OSS_SHIM_NO_INFER="1"))   # exits 2 with a message, proving the entry point imports
     return r.returncode == 0 and "oss " in r.stdout and s.returncode == 2
 
 

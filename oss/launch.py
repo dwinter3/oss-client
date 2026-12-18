@@ -17,9 +17,50 @@ def resolve_env(agent):
     return env, ad
 
 
+def _real(p):
+    try:
+        return os.path.realpath(os.path.expanduser(str(p)))
+    except OSError:
+        return str(p)
+
+
+def infer_agent(cwd=None):
+    """(name, why). Used only when OSS_AGENT is missing: Claude Code caches a failed MCP start for 15 minutes, so a
+    shim that can name its agent from where it runs is better than one that exits. Channel agents only, and only
+    when the match is unique: the agent whose workspace is the cwd, else the one whose workspace contains it.
+    name is None when nothing or more than one agent matches; why says which."""
+    here = _real(cwd or os.getcwd())
+    exact, inside = [], []
+    root = paths.home() / "agents"
+    for f in sorted(root.glob("*/agent.json")) if root.is_dir() else []:
+        ad = paths.read_json(f) or {}
+        if not ad.get("channel") or not ad.get("workspace"):
+            continue
+        ws = _real(ad["workspace"])
+        name = ad.get("name") or f.parent.name
+        if ws == here:
+            exact.append(name)
+        elif here.startswith(ws.rstrip(os.sep) + os.sep):
+            inside.append(name)
+    for found, how in ((exact, "workspace is the cwd"), (inside, "cwd is inside its workspace")):
+        if len(found) == 1:
+            return found[0], how
+        if len(found) > 1:
+            return None, f"{len(found)} channel agents share this workspace ({', '.join(found)})"
+    return None, "no channel agent has this directory as its workspace"
+
+
 def shim_main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
     agent = os.environ.get("OSS_AGENT")
+    if not agent and not os.environ.get("OSS_SHIM_NO_INFER"):
+        agent, why = infer_agent()
+        if agent:
+            sys.stderr.write(f"oss-shim: OSS_AGENT is not set; using {agent!r} ({why}, from {paths.home() / 'agents'})\n")
+        else:
+            sys.stderr.write(f"oss-shim: OSS_AGENT is not set and the agent cannot be inferred: {why}. "
+                             f"Start the session with `oss run claude --agent <name>` or set OSS_AGENT; nothing to serve\n")
+            return 2
     if not agent:
         sys.stderr.write("oss-shim: OSS_AGENT is not set (the harness config should pass it); nothing to serve\n")
         return 2

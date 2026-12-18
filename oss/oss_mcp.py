@@ -52,6 +52,52 @@ def _write_cursor(cur_path, ino, offset):
     os.replace(tmp, cur_path)
 
 
+SEEN_KEEP = 5000   # message ids remembered per inbox; far more than can be in flight
+
+
+class SeenIds:
+    """Ids this inbox has already surfaced, in <inbox>.seen (append-only, one id per line, fsynced). The cursor says
+    where to read next; this says what was already shown, so a replaced or truncated inbox, a re-injected record or
+    a duplicate hub delivery never surfaces twice. A line without its newline is a torn write and is ignored."""
+
+    def __init__(self, path, keep=SEEN_KEEP):
+        self.path, self.keep = path, keep
+        try:
+            with open(path, "rb") as fh:
+                raw = fh.read()
+        except OSError:
+            raw = b""
+        ids = [x.decode("utf-8", "replace") for x in raw.split(b"\n")[:-1] if x]
+        if len(ids) > 2 * keep:
+            ids = ids[-keep:]
+            self._rewrite(ids)
+        self.ids = set(ids)
+
+    def _rewrite(self, ids):
+        tmp = f"{self.path}.{os.getpid()}.tmp"
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        try:
+            os.write(fd, "".join(i + "\n" for i in ids).encode())
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        os.replace(tmp, self.path)
+
+    def __contains__(self, msg_id):
+        return bool(msg_id) and msg_id in self.ids
+
+    def add(self, msg_id):
+        if not msg_id or msg_id in self.ids:
+            return
+        fd = os.open(self.path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+        try:
+            os.write(fd, (msg_id + "\n").encode())
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        self.ids.add(msg_id)
+
+
 def channel_pump(inbox, stop=None, poll=0.2, delay=0.0):
     """Tail the inbox from the saved cursor and emit each record as a channel event. The cursor moves only after
     the event is written, so a restart re-sends at most the one record in flight (the tag lets the model skip it).
@@ -61,6 +107,7 @@ def channel_pump(inbox, stop=None, poll=0.2, delay=0.0):
     if delay:
         time.sleep(delay)   # let the client finish registering the channel before the backlog is sent
     ino, offset = _read_cursor(cur_path)
+    seen = SeenIds(inbox + ".seen")
     while not (stop and stop.is_set()):
         try:
             try:
@@ -82,7 +129,10 @@ def channel_pump(inbox, stop=None, poll=0.2, delay=0.0):
                         rec = json.loads(line)
                     except ValueError:
                         rec = None
-                    if isinstance(rec, dict) and rec.get("text"):
+                    mid = str(rec.get("id", "")) if isinstance(rec, dict) else ""
+                    if mid and mid in seen:
+                        _log("channel-duplicate-suppressed", id=mid)
+                    elif isinstance(rec, dict) and rec.get("text"):
                         event = {"jsonrpc": "2.0", "method": "notifications/claude/channel",
                                  "params": {"content": str(rec["text"]), "meta": {"message_id": str(rec.get("id", ""))}}}
                         try:
@@ -91,6 +141,7 @@ def channel_pump(inbox, stop=None, poll=0.2, delay=0.0):
                             # The client cannot be reached: exit, which drops the lock, so the daemon holds new mail.
                             _log("channel-stdout-failed", error=type(e).__name__)
                             os._exit(0)
+                        seen.add(mid)   # after the event, before the cursor: a crash between them can only repeat
                     else:
                         _log("channel-skipped-record", offset=offset + len(line) + 1)
                     # The offset moves only after the event is out; a failed cursor write re-sends this one record.
@@ -205,11 +256,32 @@ def binding_token():
         return None
 
 
+def _connect(path, tries=None, base=None, cap=4.0, sleep=time.sleep):
+    """Connect to the daemon socket, backing off while it is down or restarting (no socket file, or nobody
+    listening yet). Only a failed connect is retried: nothing has been sent, so a retry cannot double a request."""
+    tries = int(os.environ.get("AB_RECONNECT_TRIES", "6")) if tries is None else tries
+    base = float(os.environ.get("AB_RECONNECT_BASE", "0.25")) if base is None else base
+    for attempt in range(max(tries, 1)):
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.settimeout(40)
+        try:
+            s.connect(path)
+            return s
+        except (FileNotFoundError, ConnectionRefusedError, ConnectionResetError):
+            s.close()
+            if attempt + 1 >= tries:
+                raise
+            delay = min(cap, base * (2 ** attempt))
+            _log("daemon-reconnect", attempt=attempt + 1, wait=delay)
+            sleep(delay)
+        except OSError:
+            s.close()
+            raise
+
+
 def daemon_call(req, path=None):
     path = os.path.expanduser(path or os.environ.get("AB_SOCKET", "~/.grok-bridge/run/bridge.sock"))
-    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    s.settimeout(40)
-    s.connect(path)
+    s = _connect(path)
     with s:
         s.sendall(json.dumps(req, ensure_ascii=False).encode() + b"\n")
         buf = b""
