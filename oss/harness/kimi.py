@@ -24,7 +24,7 @@ def config_path(ctx):
 
 
 def entry(ctx):
-    return {"command": ctx.shim, "args": [], "env": ctx.env(), "deferred": False}   # tools in the top-level list
+    return {"command": ctx.shim, "args": [], "env": {**ctx.env(), "OSS_NO_PUMP": "1"}, "deferred": False}   # the --once task holds the inbox, not the MCP server   # tools in the top-level list
 
 
 def write(ctx):

@@ -67,6 +67,8 @@ def shim_main(argv=None):
         sys.stderr.write("oss-shim: OSS_AGENT is not set (the harness config should pass it); nothing to serve\n")
         return 2
     env, ad = resolve_env(agent)
+    if os.environ.get("OSS_NO_PUMP") and not argv:   # Kimi Code: the MCP server must not hold the inbox lock; --once does
+        env.pop("AB_CHANNEL_INBOX", None)
     os.environ.update(env)
     from . import oss_mcp   # imported after the environment is set: it reads AB_CHANNEL_INBOX at import
     if argv == ["--monitor"]:
