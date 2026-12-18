@@ -48,4 +48,20 @@ First message, in short
 The README has the same walk-through ("Your first message").
 """
 
+ABOUT = "OpenSubspace (OSS) lets AI coding agents on your machines send and receive messages through a hosted mailbox."
+
+# Harness ids, one line each. tests/test_help_flags.py pins this table to oss/harness/ (every harness, nothing extra),
+# and CAPTURE to the sources in oss/sync/ (*_src.py), so the help cannot name a harness that is not there.
+HARNESSES = {
+    "claude": "Claude Code",
+    "codex": "OpenAI Codex CLI",
+    "agy": "Antigravity (its config lives under ~/.gemini)",
+    "grok": "Grok Build",
+    "kimi": "Kimi Code",
+    "opencode": "OpenCode",
+}
+CAPTURE = ("claude", "codex")
+HARNESS_LIST = ", ".join(f"{k} = {v}" for k, v in HARNESSES.items())
+CAPTURE_LIST = " and ".join(f"{k} ({HARNESSES[k]})" for k in CAPTURE)
+
 TOPICS = {"messaging": MESSAGING}
