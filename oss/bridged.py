@@ -628,13 +628,17 @@ class WakeSocket:
     DEAD_AFTER_S = 420          # nothing heard (not even a pong) for this long: the socket is dead
     BACKOFF_MAX_S = 60
 
-    def __init__(self, url, key, agents, event):
+    def __init__(self, url, key, agents, event, *, now=time.monotonic, wait=None, grace_s=None):
         self.url, self.key, self.agents, self.event = url, key, agents, event   # agents: callable -> list of agent ids
         self.up = False
         self.sock = None
         self._sent = set()
         self._lock = threading.Lock()
         self._stop = threading.Event()
+        self._now = now
+        self._wait = wait if wait is not None else self._stop.wait
+        if grace_s is not None:
+            self.GRACE_S = grace_s
 
     def start(self):
         threading.Thread(target=self._run, daemon=True, name="wake-ws").start()
@@ -766,6 +770,7 @@ class WakeSocket:
                     raise OSError("wake subscribe refused")
 
     GRACE_S = 45                # the API drops every connection after 2 h; a reconnect inside this is routine, not an alarm
+    WARN_EVERY_S = 300          # once past GRACE_S, emit wake-down at most once per 5 minutes
 
     def _run(self):
         backoff, down_since, warned = 1, None, None
@@ -774,24 +779,24 @@ class WakeSocket:
                 self._connect()
                 backoff = 1
                 if down_since is not None:
-                    log("wake-up", down_s=round(time.monotonic() - down_since))
+                    log("wake-up", down_s=round(self._now() - down_since))
                 else:
                     log("wake-up")
                 down_since, warned = None, None
                 self._session()
             except Exception as e:  # noqa: BLE001
-                now = time.monotonic()
+                now = self._now()
                 if down_since is None:
                     down_since = now
                 # WARN (shipped to the hub, alarmed there) only once the socket has stayed down past the grace period,
                 # then at most every 5 minutes: the slow SQS fallback is what is carrying mail meanwhile.
-                if now - down_since >= self.GRACE_S and (warned is None or now - warned >= 300):
+                if now - down_since >= self.GRACE_S and (warned is None or now - warned >= self.WARN_EVERY_S):
                     log("wake-down", why=type(e).__name__, down_s=round(now - down_since))
                     warned = now
             self.up = False
             self.event.set()                  # let the daemon notice and switch to its fallback
             self._close()
-            self._stop.wait(backoff + (os.urandom(1)[0] / 255.0))
+            self._wait(backoff + (os.urandom(1)[0] / 255.0))
             backoff = min(self.BACKOFF_MAX_S, backoff * 2)
 
 

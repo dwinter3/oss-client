@@ -102,21 +102,89 @@ class WakeSocketTest(unittest.TestCase):
         finally:
             ws.stop()
 
-    def test_routine_reconnect_does_not_warn_but_a_long_outage_does(self):
+    def _run_wake_script(self, deltas, outcomes, *, grace_s=None):
+        """Drive WakeSocket._run() synchronously with an injected fake clock (zero wall-time waits).
+
+        `outcomes` is a sequence of callables/actions per _connect() attempt: an Exception instance raises it;
+        None succeeds and immediately ends _session() as if the peer closed the socket.
+        `deltas` is the fake-clock advance (seconds) performed on each backoff wait between attempts.
+        """
+        t = [1000.0]
         logs = []
+        attempts = iter(outcomes)
+        waits = iter(deltas)
+
+        def fake_wait(_delay):
+            try:
+                t[0] += next(waits)
+            except StopIteration:
+                ws._stop.set()
+
+        ws = b.WakeSocket("wss://hub.invalid/v1", "k", lambda: [], threading.Event(),
+                          now=lambda: t[0], wait=fake_wait, grace_s=grace_s)
+
+        def fake_connect():
+            try:
+                act = next(attempts)
+            except StopIteration:
+                ws._stop.set()
+                raise ConnectionRefusedError("stopped")
+            if isinstance(act, BaseException):
+                raise act
+
+        def fake_session():
+            raise OSError("peer closed")
+
+        ws._connect = fake_connect
+        ws._session = fake_session
         orig = b.log
-        b.log = lambda event, **kw: logs.append((event, kw))
+        b.log = lambda event, **kw: logs.append((t[0], event, kw))
         try:
-            ws = b.WakeSocket("ws://127.0.0.1:1/v1", "k", lambda: [], threading.Event())   # nothing listens: every attempt fails
-            ws.GRACE_S, ws.BACKOFF_MAX_S = 1.0, 1   # attempts every ~1-2 s so the check does not depend on the backoff schedule
-            ws.start()
-            time.sleep(0.5)
-            self.assertFalse([e for e, _ in logs if e == "wake-down"], "inside the grace period: silent")
-            self.assertTrue(wait_for(lambda: any(e == "wake-down" for e, _ in logs), 20), "past the grace period: WARN")
-            self.assertEqual(len([e for e, _ in logs if e == "wake-down"]), 1, "then at most once per 5 minutes")
+            ws._run()
         finally:
             b.log = orig
-            ws.stop()
+        return logs
+
+    def test_routine_reconnect_does_not_warn_but_a_long_outage_does(self):
+        # Failures at t=1000 (+0s), 1020 (+20s), 1044 (+44s < 45s grace): silent.
+        # Failure at t=1045 (+45s == GRACE_S): first wake-down WARN.
+        # Failures at t=1105 (+60s since warn) and t=1344 (+299s since warn): suppressed (< 300s).
+        # Failure at t=1345 (+300s since warn): second wake-down WARN.
+        err = ConnectionRefusedError("refused")
+        logs = self._run_wake_script(
+            deltas=[20, 24, 1, 60, 239, 1],
+            outcomes=[err] * 7,
+        )
+        warns = [(ts, kw) for ts, ev, kw in logs if ev == "wake-down"]
+        self.assertEqual(len(warns), 2)
+        self.assertEqual(warns[0], (1045.0, {"why": "ConnectionRefusedError", "down_s": 45}),
+                         "past the grace period: WARN")
+        self.assertEqual(warns[1], (1345.0, {"why": "ConnectionRefusedError", "down_s": 345}),
+                         "then at most once per 5 minutes")
+
+    def test_routine_reconnect_within_grace_recovers_silently_and_resets_grace_window(self):
+        # Drop at t=1000, fail again at t=1020 (+20s < 45s), recover at t=1030 (+30s < 45s -> wake-up, no wake-down).
+        # _session() ends at t=1030 (new outage starts at t=1030); fail at t=1074 (+44s -> silent),
+        # fail at t=1075 (+45s -> wake-down with down_s=45, proving recovery reset down_since).
+        err = ConnectionRefusedError("refused")
+        logs = self._run_wake_script(
+            deltas=[20, 10, 44, 1],
+            outcomes=[err, err, None, err, err],
+        )
+        ups = [(ts, kw) for ts, ev, kw in logs if ev == "wake-up"]
+        warns = [(ts, kw) for ts, ev, kw in logs if ev == "wake-down"]
+        self.assertEqual(ups, [(1030.0, {"down_s": 30})])
+        self.assertEqual(warns, [(1075.0, {"why": "ConnectionRefusedError", "down_s": 45})])
+
+    def test_custom_grace_period_is_injectable(self):
+        err = ConnectionRefusedError("refused")
+        logs = self._run_wake_script(
+            deltas=[9, 1],
+            outcomes=[err, err, err],
+            grace_s=10,
+        )
+        warns = [(ts, kw) for ts, ev, kw in logs if ev == "wake-down"]
+        self.assertEqual(warns, [(1010.0, {"why": "ConnectionRefusedError", "down_s": 10})])
 
     def test_plain_ws_only_on_loopback(self):
         ws = b.WakeSocket("ws://example.com/v1", "k", lambda: [], threading.Event())
