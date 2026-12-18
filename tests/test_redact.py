@@ -247,7 +247,7 @@ class NegativeCorpusTests(unittest.TestCase):
             # File paths (including paths with key/secret/token in names or assignments)
             ("path-abs", "/Users/alice/workspace/project/src/secret_key.py"),
             ("path-kv-abs", "key=/Users/alice/.ssh/id_ed25519_workstation"),
-            ("path-kv-tilde", "token_file=~/.oss/agents/bt-oss-l1/token"),
+            ("path-kv-tilde", "token_file=~/.oss/agents/agent-1/token"),
             ("path-kv-rel", "secret_path=./config/credentials/dev_bundle.json"),
             ("path-kv-envvar", "api_key=$HOME/.config/oss/hub_key_file"),
             # Commit SHAs (full 40-char and short)
