@@ -385,14 +385,32 @@ def cmd_run(a):
 
 # --------------------------------------------------------------------------- capture / hydrate
 
+PLAINTEXT_WARNING = (
+    "oss: WARNING: capture stores UNENCRYPTED local objects (alg none) in {out}. Anyone who can read that directory "
+    "can read your redacted session history and memory. Redaction removes known secret patterns, not everything "
+    "sensitive. Only `oss push` encrypts (on this machine, before upload). Delete {out} when you are done with it.")
+
+
 def cmd_capture(a):
     from .sync import capture
+    out = os.path.abspath(os.path.expanduser(a.out))
+    if a.alg == "none":
+        if not a.plaintext:
+            raise SystemExit(
+                f"oss: refusing to write unencrypted objects to {out}. `oss capture` writes plaintext (alg none) "
+                "local objects; only `oss push` encrypts. Re-run with --plaintext to accept that, "
+                "and read `oss capture --help` first.")
+        err(PLAINTEXT_WARNING.format(out=out))
+    a.out = out
     try:
         s = capture.capture(a.harness, a.out, user_home=a.user_home, scope=a.scope, since=a.since, full=a.full,
                             agent=a.agent, projects=a.project, workspace=a.workspace, alg=a.alg)
     except (ValueError, NotImplementedError) as e:
         raise SystemExit(f"oss: {e}")
     say(f"oss capture ({a.harness}, scope={s['scope']}{', full text' if s['full'] else ', summaries'}) -> {a.out}")
+    say(f"  location: {a.out}/{s['scope']}/ (owner-only 0700/0600)")
+    say("  encryption: NONE, objects are plaintext on disk (alg none); `oss push` encrypts them as it uploads"
+        if s["alg"] == "none" else f"  encryption: {s['alg']}")
     for t, n in s["records_total"].items():
         say(f"  {t}: {n} ({s['records_added'][t]} new)")
     red = s["redactions"]
@@ -522,15 +540,24 @@ def main(argv=None):
     r.add_argument("--agent", required=True)
     r.add_argument("--print", action="store_true", help="print the command instead of running it")
     r.set_defaults(fn=cmd_run)
-    cp = sub.add_parser("capture", help="read a harness's local history, memory and settings into redacted JSONL records")
+    cp = sub.add_parser("capture", help="read a harness's local history, memory and settings into redacted JSONL records "
+                        "(WRITES UNENCRYPTED local files: needs --plaintext; only `oss push` encrypts)",
+                        description="Reads a harness's local history, memory and settings, redacts known secret patterns, and writes "
+                        "records under --out. LOCATION: exactly the directory you pass as --out (`oss push` reads "
+                        "~/.oss/context by default, so use --out ~/.oss/context to feed it). ENCRYPTION: none. These local objects "
+                        "are plaintext on disk (alg none, files 0600 in 0700 directories); `oss push` is the only step that "
+                        "encrypts, on this machine, before upload. Because that is at-rest plaintext, capture refuses to run "
+                        "unless you pass --plaintext, and then prints a warning.")
     cp.add_argument("--harness", required=True, choices=["claude", "codex"])
-    cp.add_argument("--out", required=True, help="directory for <scope>/<harness>/<type>/<yyyy>/<id>.json.enc objects and summary.json")
+    cp.add_argument("--out", required=True, help="directory for <scope>/<harness>/<type>/<yyyy>/<id>.json.enc objects and summary.json; "
+                    "UNENCRYPTED plaintext on disk (`oss push` reads ~/.oss/context by default)")
     cp.add_argument("--scope", choices=["personal", "team"], default="personal")
     cp.add_argument("--since", help="only newer than this: 7d, 12h, a date or an ISO time")
     cp.add_argument("--full", action="store_true", help="keep full turn text (default: short excerpt, tool names, file refs)")
     cp.add_argument("--agent", help="agent name recorded in provenance (default: the harness name)")
     cp.add_argument("--project", action="append", help="claude: project dir name or workspace path (repeatable; default all)")
     cp.add_argument("--workspace", help="project directory whose CLAUDE.md / AGENTS.md / project settings to read")
+    cp.add_argument("--plaintext", action="store_true", help="required: acknowledge that local objects are written UNENCRYPTED (alg none) under --out")
     cp.add_argument("--alg", default="none", help="envelope algorithm; capture writes local 'none' objects, `oss push` encrypts them as it uploads")
     cp.add_argument("--user-home", help=argparse.SUPPRESS)
     cp.set_defaults(fn=cmd_capture)
