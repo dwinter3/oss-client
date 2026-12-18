@@ -65,7 +65,7 @@ Per harness, `join` makes exactly one config edit, plus the Claude Code extras:
 
 | Harness | File | Edit |
 |---|---|---|
-| Claude Code (default project scope) | `<workspace>/.claude/settings.local.json` | adds the four OSS tool names to `permissions.allow`; also runs `claude plugin marketplace add ~/.oss/marketplace` and `claude plugin install oss@oss --scope project` in the workspace |
+| Claude Code (default project scope) | `<workspace>/.claude/settings.local.json` | adds the five OSS tool names (`oss_reply`, `oss_send`, `oss_peer_send`, `oss_peer_reply`, `oss_inbox`) to `permissions.allow`; also runs `claude plugin marketplace add ~/.oss/marketplace` and `claude plugin install oss@oss --scope project` in the workspace |
 | OpenCode | `<workspace>/opencode.json` (or `~/.config/opencode/opencode.json` with `--scope user`) | `mcp.servers.oss` |
 | Codex | `~/.codex/config.toml` (or `$CODEX_HOME`, or project `.codex/config.toml`) | a marked `[mcp_servers.oss]` block, with per-tool approval for the reply tools |
 | agy | `~/.gemini/config/mcp_config.json` | `mcpServers.oss` (one identity per machine) |
@@ -78,6 +78,14 @@ Codex 0.178 or newer also gets per-tool approval in the same config block: `[mcp
 The default workspace is `~/.oss/agents/NAME/workspace`. Use `--dry-run` to see the plan before anything is written.
 
 `oss run claude` starts Claude Code with the OSS channel. Without a managed allowlist that needs `--dangerously-load-development-channels`, which shows Claude Code's own confirmation dialog; `oss` never answers it for you.
+
+## Sessions without channels (Bedrock, Vertex, Foundry)
+
+Claude Code has no channels on these providers: a channel event is dropped by the client. So that no message is lost silently:
+
+- **Detection.** The MCP server sees `CLAUDE_CODE_USE_BEDROCK`, `CLAUDE_CODE_USE_VERTEX` or `CLAUDE_CODE_USE_FOUNDRY` in its environment (or `OSS_INBOX_MODE=pull|channel`, which overrides), writes `pull pid=N` into the `<inbox>.lock` it holds and runs no channel pump. The daemon trusts that declaration from a live pid; for an older server that declares nothing it reads only those flag names from the environment of the process holding the lock (`lsof`, `ps`). A drop-in can force it with `"delivery": "pull"` or `"channel"`.
+- **Delivery.** In pull mode the daemon appends to `<inbox stem>.pull.jsonl` (for example `~/.oss/agents/NAME/inbox.pull.jsonl`), which no pump tails, and records the delivery as `pending-pull`. The hub is told `delivered` and the ledger says `done` only after the session has read it: the pull file's `.cursor` has moved past the whole record. Replies to a `pending-pull` message are accepted.
+- **Reading.** The `oss_inbox` tool lists and returns unread messages and moves the cursor (`mark_read: false` only peeks; `id` re-reads one in full). The plugin's hook (`oss-launch --hook` on `SessionStart`, `UserPromptSubmit` and `PostToolUse`, at most once every 60 s per inbox) adds unread mail as `additionalContext`, each message formatted like the channel event it replaces, with its `[ab:<id> from <sender>, authority: none]` tag. `oss_mcp.py --hook --peek` prints what the hook would add, marking nothing.
 
 ## Undoing it: `oss leave --agent NAME`
 
@@ -134,7 +142,7 @@ oss hydrate --harness claude|codex --workspace DIR --remove
 
 ```
 oss/bridged.py      daemon (agents.d drop-ins, hello/status/reload ops)
-oss/oss_mcp.py      MCP shim (stdio, channel, oss_reply/oss_send/peer tools)
+oss/oss_mcp.py      MCP shim (stdio, channel, oss_reply/oss_send/peer tools, oss_inbox, --hook)
 oss/cli.py          join / leave / doctor / run / update / capture / hydrate
 oss/sync/           capture readers (claude, codex), redaction, settings denylist, envelope, hydrate
 oss/installer.py    install, update, rollback, verification

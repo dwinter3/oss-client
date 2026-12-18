@@ -912,6 +912,9 @@ class Ledger:
         self.db.execute("UPDATE peer_out SET state=?, reason=?, tries=tries+?, updated=? WHERE id=? AND state='pending'",
                         (state, reason, 1 if tried else 0, time.time(), msg_id))
 
+    def pending_pull(self):
+        return self.db.execute("SELECT id, agent_id FROM deliveries WHERE state='pending-pull' ORDER BY updated").fetchall()
+
     def set(self, msg_id, state, agent_id=None, adapter=None, attempts=None):
         cur = self.get(msg_id)
         n = attempts if attempts is not None else (cur["attempts"] if cur else 0)
@@ -1072,6 +1075,31 @@ def _strings(x):
             yield from _strings(v)
 
 
+# Claude Code on these providers has no channels ("channels aren't available on Bedrock, Vertex, ..."): a channel
+# event is dropped by the client while the pump still moves its cursor, so the message would be lost silently.
+NO_CHANNEL_ENVS = ("CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY")
+_NO_CHANNEL_RE = re.compile(r"(?:^|\s)(" + "|".join(NO_CHANNEL_ENVS) + r")=(\S*)")
+
+
+def _truthy(v):
+    return str(v).strip().lower() not in ("", "0", "false", "no", "off")
+
+
+def pull_path_of(inbox):
+    """The pull inbox beside a channel inbox: <inbox stem>.pull.jsonl. No channel pump ever tails it, so a record
+    there stays unread until the session reads it (oss_inbox tool or the oss hook) and moves its own cursor."""
+    p = str(inbox)
+    return (p[:-len(".jsonl")] if p.endswith(".jsonl") else p) + ".pull.jsonl"
+
+
+def _cursor_of(path):
+    try:
+        ino, off = Path(str(path) + ".cursor").read_text().strip().split(":")
+        return int(ino), int(off)
+    except (OSError, ValueError):
+        return 0, 0
+
+
 class ClaudeChannel:
     """Claude Code through an MCP channel: append to the agent's inbox file; oss_mcp.py in channel mode
     (AB_CHANNEL_INBOX) tails it and emits notifications/claude/channel into the running session.
@@ -1079,11 +1107,22 @@ class ClaudeChannel:
     has() is "the id is in the inbox": once appended, the channel delivers it (its cursor survives restarts).
     available() is "a channel process holds <inbox>.lock": the OS drops the lock when that process exits, so a
     stale pid can never make a dead channel look alive.
+
+    Pull mode: when the session cannot take channels (Bedrock, Vertex, Foundry), inject() writes to the pull inbox
+    instead and returns "pull"; the daemon leaves the delivery "pending-pull" and acks it only after pulled() shows
+    the session read it. mode() trusts what a current oss_mcp.py declares in <inbox>.lock ("pull pid=N" or
+    "channel pid=N", from a live pid), else reads the provider flags in the environment of the process holding
+    the lock (an older oss_mcp.py that declares nothing still inherits CLAUDE_CODE_USE_BEDROCK from its session).
     """
     name = "claude"
 
-    def __init__(self, inbox):
+    def __init__(self, inbox, pull_inbox=None, delivery="auto", run=subprocess.run, lsof="/usr/sbin/lsof",
+                 ps="/bin/ps"):
         self.inbox = Path(os.path.expanduser(inbox))
+        self.pull_inbox = Path(os.path.expanduser(pull_inbox)) if pull_inbox else Path(pull_path_of(self.inbox))
+        self.delivery = delivery if delivery in ("auto", "channel", "pull") else "auto"
+        self.run, self.lsof, self.ps = run, lsof, ps
+        self.mode_reason = None
 
     def available(self):
         import fcntl
@@ -1101,31 +1140,119 @@ class ClaudeChannel:
         finally:
             os.close(fd)
 
-    def inject(self, text, msg_id):
-        if self.has(msg_id):
-            return   # a retry after a crash, or a duplicate hub delivery: the record is already queued
-        if not self.inbox.parent.exists():
-            self.inbox.parent.mkdir(parents=True, mode=0o700)
-        line = json.dumps({"id": str(msg_id), "text": text}, ensure_ascii=False) + "\n"
-        fd = os.open(self.inbox, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+    def _declared(self):
+        """The mode a current oss_mcp.py wrote into the lock it holds, if its pid is alive."""
+        try:
+            words = Path(str(self.inbox) + ".lock").read_text(errors="replace")[:200].split()
+        except OSError:
+            return None
+        if len(words) < 2 or words[0] not in ("pull", "channel") or not words[1].startswith("pid="):
+            return None
+        try:
+            pid = int(words[1][4:])
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return None   # stale: an older server may hold the lock now, so probe it instead
+        except PermissionError:
+            pass
+        except (ValueError, OSError):
+            return None
+        return words[0]
+
+    def _holders(self):
+        out = self.run([self.lsof, "-t", str(self.inbox) + ".lock"], capture_output=True, text=True, timeout=10)
+        return [int(x) for x in (out.stdout or "").split() if x.isdigit() and int(x) != os.getpid()]
+
+    def _no_channel_flag(self, pid):
+        """The provider flag in that process's environment, if any. Only these names are ever looked at or kept."""
+        out = self.run([self.ps, "eww", "-p", str(pid), "-o", "command="], capture_output=True, text=True, timeout=10)
+        for m in _NO_CHANNEL_RE.finditer(out.stdout or ""):
+            if _truthy(m.group(2)):
+                return m.group(1)
+        return None
+
+    def mode(self):
+        """'pull' when the session serving this inbox cannot take channel events, else 'channel'."""
+        if self.delivery != "auto":
+            self.mode_reason = "configured"
+            return self.delivery
+        declared = self._declared()
+        if declared:
+            self.mode_reason = "declared"
+            return declared
+        try:
+            for pid in self._holders():
+                flag = self._no_channel_flag(pid)
+                if flag:
+                    self.mode_reason = flag
+                    return "pull"
+        except Exception as e:  # noqa: BLE001
+            log("pull-probe-failed", error=type(e).__name__)
+        self.mode_reason = "default"
+        return "channel"
+
+    @staticmethod
+    def _append(path, rec):
+        if not path.parent.exists():
+            path.parent.mkdir(parents=True, mode=0o700)
+        line = json.dumps(rec, ensure_ascii=False) + "\n"
+        fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
         try:
             os.write(fd, line.encode())   # one write of a whole line: the reader never sees half a record
             os.fsync(fd)
         finally:
             os.close(fd)
 
-    def has(self, msg_id):
+    def inject(self, text, msg_id):
+        """Append the record where this session will read it. Returns "pull" when it went to the pull inbox."""
+        where = self.where(msg_id)
+        if where:
+            return "pull" if where == "pull" else None   # a retry after a crash, or a duplicate hub delivery
+        if self.mode() == "pull":
+            self._append(self.pull_inbox, {"id": str(msg_id), "text": text, "at": time.time()})
+            log("pull-inbox-append", id=str(msg_id), reason=self.mode_reason)
+            return "pull"
+        self._append(self.inbox, {"id": str(msg_id), "text": text})
+        return None
+
+    @staticmethod
+    def _ids(path, limit=None):
+        """(id, end offset) for each whole record in path, reading at most `limit` bytes."""
         try:
-            with self.inbox.open() as fh:
-                for line in fh:
-                    try:
-                        if json.loads(line).get("id") == str(msg_id):
-                            return True
-                    except ValueError:
-                        continue
+            with open(path, "rb") as fh:
+                data = fh.read() if limit is None else fh.read(limit)
         except FileNotFoundError:
-            return False
-        return False
+            return
+        off = 0
+        while b"\n" in data:
+            line, data = data.split(b"\n", 1)
+            off += len(line) + 1
+            try:
+                rec = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(rec, dict) and rec.get("id"):
+                yield str(rec["id"]), off
+
+    def where(self, msg_id):
+        mid = str(msg_id)
+        for label, path in (("channel", self.inbox), ("pull", self.pull_inbox)):
+            if any(i == mid for i, _ in self._ids(path)):
+                return label
+        return None
+
+    def has(self, msg_id):
+        return self.where(msg_id) is not None
+
+    def pulled(self):
+        """Ids in the pull inbox that the session has read: the whole record lies before the pull cursor."""
+        ino, off = _cursor_of(self.pull_inbox)
+        try:
+            if os.stat(self.pull_inbox).st_ino != ino:
+                return set()
+        except OSError:
+            return set()
+        return {i for i, end in self._ids(self.pull_inbox, off) if end <= off}
 
 
 class AgyAgent:
@@ -1258,7 +1385,7 @@ def _build_adapter(spec):
         pw = Path(os.path.expanduser(spec["password_file"])).read_text().strip() if spec.get("password_file") else None
         return OpenCode(spec["base"], spec["session"], password=pw, delivery=spec.get("delivery", "queue"))
     if kind == "claude":
-        return ClaudeChannel(spec["inbox"])
+        return ClaudeChannel(spec["inbox"], pull_inbox=spec.get("pull_inbox"), delivery=spec.get("delivery", "auto"))
     if kind == "agy":
         return AgyAgent(spec["conversation"], agy=spec.get("agy"), home=spec.get("home"))
     raise ValueError(f"unknown adapter {kind!r}")
@@ -1466,7 +1593,7 @@ class Daemon:
             raise ValueError(f"reply must be 1 to {REPLY_MAX} characters")
         with self.lock:
             d = self.replies.delivered_generation(parent_id)
-        if not d or d["state"] not in ("injected", "done") or d["agent_id"] != s["agent_id"]:
+        if not d or d["state"] not in ("injected", "done", "pending-pull") or d["agent_id"] != s["agent_id"]:
             raise ValueError("unknown message id: only a peer message delivered to this session can be answered")
         if d["generation"] is None:
             raise ValueError("not a peer message for this session")
@@ -1678,7 +1805,7 @@ class Daemon:
             raise ValueError(f"reply must be 1 to {REPLY_MAX} characters")
         with self.lock:
             row = self.replies.get(in_reply_to)
-        if not row or row["state"] not in ("injected", "done"):
+        if not row or row["state"] not in ("injected", "done", "pending-pull"):
             raise ValueError("unknown message id: only a message this daemon delivered can be replied to")
         m = self.api.get_message(in_reply_to)
         if not m or m.get("route") != "daemon" or str(m.get("agent_id")) not in self.adapters:
@@ -1801,6 +1928,10 @@ class Daemon:
         if row and row["state"] in ("done", "dropped"):
             self.sqs.delete(q["handle"])
             return "already-done"
+        if row and row["state"] == "pending-pull":
+            # Already in the agent's pull inbox: settle_pulled acks it once the session has read it.
+            self.sqs.delete(q["handle"])
+            return "pending-pull"
         m = self.api.get_message(msg_id)
         if m is None:
             if q.get("receives", 1) >= MAX_ATTEMPTS:
@@ -1854,6 +1985,9 @@ class Daemon:
                 log("probe-failed", id=msg_id, error=type(e).__name__)
                 return hold(RETRY_S, "probe-failed")
             if present:
+                where = getattr(adapter, "where", None)
+                if where and where(msg_id) == "pull":
+                    return self._park_pull(q, msg_id, agent)
                 self.ledger.set(msg_id, "injected")
                 return self._settle(q, msg_id, agent, adapter, blocked)
         if self._expired(m):
@@ -1883,7 +2017,7 @@ class Daemon:
             self.ledger.set_generation(msg_id, peer_gen)   # the only session generation allowed to answer
         try:
             ctx_text = self._reply_context(m)
-            adapter.inject(envelope({**m, "id": msg_id}, getattr(adapter, "reply", None) or self.reply_cmd,
+            placed = adapter.inject(envelope({**m, "id": msg_id}, getattr(adapter, "reply", None) or self.reply_cmd,
                                     peer_reply=peer_gen is not None and getattr(adapter, "reply", None) == "tool",
                                     sender_hint=self._sender_hint(m), me=self.names.get(agent),
                                     context=ctx_text), msg_id)
@@ -1891,9 +2025,54 @@ class Daemon:
             log("inject-failed", id=msg_id, attempt=attempts, error=type(e).__name__)
             self.ledger.set(msg_id, "failed", attempts=attempts)
             return hold(RETRY_S, "inject-failed")
-        self.ledger.set(msg_id, "injected")
         self._notify(m, agent, ctx_text)
+        if placed == "pull":
+            return self._park_pull(q, msg_id, agent)
+        self.ledger.set(msg_id, "injected")
         return self._settle(q, msg_id, agent, adapter, blocked)
+
+    def _park_pull(self, q, msg_id, agent):
+        """The session cannot take channel events, so the record waits in its pull inbox. It is durable there and in
+        the ledger, so the wake is deleted; the hub hears "delivered" only when settle_pulled sees it was read."""
+        self.ledger.set(msg_id, "pending-pull")
+        self.sqs.delete(q["handle"])
+        log("pending-pull", id=msg_id, agent_id=agent)
+        return "pending-pull"
+
+    def settle_pulled(self):
+        """Ack every pending-pull delivery whose record the session has read (oss_inbox tool or the oss hook)."""
+        rows = self.ledger.pending_pull()
+        if not rows:
+            return []
+        by_agent = {}
+        for msg_id, agent in rows:
+            by_agent.setdefault(agent, []).append(msg_id)
+        settled = []
+        for agent, ids in by_agent.items():
+            adapter = self.adapters.get(agent)
+            pulled = getattr(adapter, "pulled", None)
+            if not pulled:
+                continue
+            try:
+                read = pulled()
+            except Exception as e:  # noqa: BLE001
+                log("pull-check-failed", agent_id=agent, error=type(e).__name__)
+                continue
+            for msg_id in ids:
+                if msg_id not in read:
+                    continue
+                stamp = datetime.datetime.now(datetime.timezone.utc).isoformat().replace("+00:00", "Z")
+                try:
+                    ok = self.api.receipt(msg_id, "delivered", delivered_at=stamp)
+                except Exception as e:  # noqa: BLE001
+                    log("receipt-failed", id=msg_id, error=type(e).__name__)
+                    continue   # retried on the next sweep
+                if not ok:
+                    log("pulled-receipt-refused", id=msg_id)   # e.g. expired at the hub meanwhile; it was still read
+                self.ledger.set(msg_id, "done")
+                log("delivered", id=msg_id, agent_id=agent, adapter=getattr(adapter, "name", None), via="pull")
+                settled.append(msg_id)
+        return settled
 
     def _settle(self, q, msg_id, agent, adapter, blocked):
         stamp = datetime.datetime.now(datetime.timezone.utc).isoformat().replace("+00:00", "Z")
@@ -1920,6 +2099,10 @@ class Daemon:
             except Exception as e:  # noqa: BLE001
                 log("handle-error", error=type(e).__name__)
                 out.append("error")
+        try:
+            self.settle_pulled()
+        except Exception as e:  # noqa: BLE001
+            log("settle-pulled-error", error=type(e).__name__)
         return out
 
     def run(self, reconcile_every=RECONCILE_S):

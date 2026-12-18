@@ -20,4 +20,5 @@ packages = ["oss", "oss.harness", "oss.viewers", "oss.sync"]
 
 [tool.setuptools.package-data]
 oss = ["ab-reply", "marketplace/.claude-plugin/*", "marketplace/plugins/claude/.claude-plugin/*",
-       "marketplace/plugins/claude/bin/*", "marketplace/plugins/claude/skills/*/*"]
+       "marketplace/plugins/claude/bin/*", "marketplace/plugins/claude/hooks/*",
+       "marketplace/plugins/claude/skills/*/*"]

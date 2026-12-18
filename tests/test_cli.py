@@ -161,7 +161,7 @@ class JoinLeaveTests(Env):
         log = self.calls.read_text()
         self.assertIn("plugin install oss@oss --scope project", log)
         allow = json.loads((self.root / "ws" / ".claude" / "settings.local.json").read_text())["permissions"]["allow"]
-        self.assertEqual(sorted(allow), sorted(f"mcp__plugin_oss_oss__{t}" for t in ("oss_reply", "oss_send", "oss_peer_send", "oss_peer_reply")))
+        self.assertEqual(sorted(allow), sorted(f"mcp__plugin_oss_oss__{t}" for t in ("oss_reply", "oss_send", "oss_peer_send", "oss_peer_reply", "oss_inbox")))
         ad = json.loads((paths.agent_dir("t-cl") / "agent.json").read_text())
         self.assertTrue(ad["channel"])
         self.assertEqual(json.loads((self.root / "agents.d" / "t-cl.json").read_text())["adapter"], "claude")

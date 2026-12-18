@@ -52,6 +52,8 @@ def infer_agent(cwd=None):
 
 def shim_main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
+    if argv[:1] == ["--hook"]:
+        return hook_shim(argv)
     agent = os.environ.get("OSS_AGENT")
     if not agent and not os.environ.get("OSS_SHIM_NO_INFER"):
         agent, why = infer_agent()
@@ -69,6 +71,25 @@ def shim_main(argv=None):
     from . import oss_mcp   # imported after the environment is set: it reads AB_CHANNEL_INBOX at import
     if argv == ["--monitor"]:
         argv = ["--monitor", ad["inbox"]]
+    return oss_mcp.main(argv)
+
+
+def hook_shim(argv):
+    """`oss-shim --hook`: the Claude Code hook entry. It must never get in the session's way, so an agent that cannot
+    be named or is not joined here is silence and exit 0, not an error."""
+    agent = os.environ.get("OSS_AGENT")
+    if not agent and not os.environ.get("OSS_SHIM_NO_INFER"):
+        agent, _ = infer_agent()
+    if not agent:
+        return 0
+    try:
+        env, _ = resolve_env(agent)
+    except (SystemExit, OSError, KeyError, TypeError, ValueError):
+        return 0
+    if not env.get("AB_CHANNEL_INBOX"):
+        return 0
+    os.environ.update(env)
+    from . import oss_mcp
     return oss_mcp.main(argv)
 
 

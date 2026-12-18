@@ -1,0 +1,8 @@
+{
+  "description": "OSS mailbox for sessions without channels (Bedrock, Vertex): unread mail as context, at most once a minute.",
+  "hooks": {
+    "SessionStart": [{"hooks": [{"type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/oss-launch\" --hook", "timeout": 10}]}],
+    "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/oss-launch\" --hook", "timeout": 10}]}],
+    "PostToolUse": [{"matcher": "*", "hooks": [{"type": "command", "command": "\"${CLAUDE_PLUGIN_ROOT}/bin/oss-launch\" --hook", "timeout": 10}]}]
+  }
+}

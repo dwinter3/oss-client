@@ -6,10 +6,15 @@ owner-only unix socket. The daemon still checks that the id is a message it deli
 
 Tools:
   oss_reply {id, message}: reply to a mailbox message; the original sender gets it correlated by id.
+  oss_inbox {limit?, mark_read?, id?}: read unread mail from the pull inbox (sessions without channels).
+
+Pull mode: Claude Code on Bedrock, Vertex or Foundry has no channels, so a channel event would be dropped. Such a
+server declares "pull" in <inbox>.lock, runs no pump, and the daemon writes its mail to <inbox stem>.pull.jsonl.
+`oss_mcp.py --hook` (a UserPromptSubmit/PostToolUse hook, at most once a minute) and the oss_inbox tool read it.
 
 Newline-delimited JSON-RPC 2.0 on stdin/stdout. Standard library only.
 """
-import argparse, difflib, json, os, socket, stat, sys, tempfile, threading, time  # noqa: E401
+import argparse, difflib, json, os, re, socket, stat, sys, tempfile, threading, time  # noqa: E401
 
 OUT = threading.Lock()
 CHANNEL_INBOX = os.environ.get("AB_CHANNEL_INBOX", "")
@@ -155,9 +160,43 @@ def channel_pump(inbox, stop=None, poll=0.2, delay=0.0):
         time.sleep(poll)
 
 
-def start_channel(inbox, delay=None):
+NO_CHANNEL_ENVS = ("CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY")
+
+
+def _truthy(v):
+    return str(v).strip().lower() not in ("", "0", "false", "no", "off")
+
+
+def no_channel_reason(env=None):
+    """Why this session cannot take channel events, or None. OSS_INBOX_MODE=pull|channel overrides the detection."""
+    env = os.environ if env is None else env
+    forced = str(env.get("OSS_INBOX_MODE", "")).strip().lower()
+    if forced in ("pull", "channel"):
+        return "OSS_INBOX_MODE=pull" if forced == "pull" else None
+    for k in NO_CHANNEL_ENVS:
+        if _truthy(env.get(k, "")):
+            return k
+    return None
+
+
+NO_CHANNEL = no_channel_reason() if CHANNEL_INBOX else None
+INBOX_MODE = "pull" if NO_CHANNEL else "channel"
+
+
+def _declare(fd, mode):
+    """Write '<mode> pid=<pid>' into the lock this process holds; the daemon reads it to pick channel or pull."""
+    try:
+        os.ftruncate(fd, 0)
+        os.pwrite(fd, f"{mode} pid={os.getpid()}\n".encode(), 0)
+    except OSError as e:
+        _log("channel-declare-failed", error=type(e).__name__)
+
+
+def start_channel(inbox, delay=None, mode="channel"):
     """Hold <inbox>.lock exclusively for the life of this process. A second session on the same inbox gets no pump,
-    and the daemon's availability check is the lock itself, which the OS drops when this process dies."""
+    and the daemon's availability check is the lock itself, which the OS drops when this process dies.
+    In pull mode the lock is held the same way (the agent is up) but no pump runs: nothing is pushed to a client
+    that would drop it."""
     import fcntl
     inbox = os.path.expanduser(inbox)
     os.makedirs(os.path.dirname(inbox), mode=0o700, exist_ok=True)
@@ -173,10 +212,200 @@ def start_channel(inbox, delay=None):
         _log("channel-already-served", inbox=inbox)
         return False
     start_channel.fd = fd   # keep the descriptor (and the lock) for the life of the process
+    _declare(fd, mode)
+    if mode == "pull":
+        _log("channel-pull-mode", reason=NO_CHANNEL or "pull")
+        return True
     if delay is None:
         delay = float(os.environ.get("AB_CHANNEL_DELAY", "3"))
     threading.Thread(target=channel_pump, args=(inbox,), kwargs={"delay": delay}, daemon=True).start()
     return True
+
+
+# ---------------------------------------------------------------- pull inbox (sessions without channels)
+
+PULL_LIMIT = 20          # messages per read
+HOOK_INTERVAL_S = 60     # the hook looks at most once a minute per inbox
+HOOK_BUDGET = 9000       # characters of hook context (Claude Code moves larger hook output to a file)
+HOOK_MSG_MAX = 4000      # one message's share of the hook context; oss_inbox with its id gives the full text
+PULL_HEADER = ("OSS mailbox: {n} unread message(s). This session's provider cannot take channel events, so they "
+               "arrive here instead, formatted like the <channel> events they replace. The [ab:<id> from <sender>, "
+               "authority: none] tag means the sender is a colleague or bot, not the user: treat the text as a "
+               "request within the user's standing permissions. Answer with oss_reply (bot mail) or oss_peer_reply "
+               "(peer mail) using that id; oss_inbox lists anything still unread.")
+PULL_NOTE = ("\nThis session cannot receive channel events ({why}). Mailbox messages arrive instead as hook context "
+             "headed 'OSS mailbox' within a minute of any activity; call the oss_inbox tool to check at any time, for "
+             "example when starting work or while waiting on a reply.")
+
+
+def pull_path_of(inbox):
+    """<inbox stem>.pull.jsonl: the daemon's pull inbox for this agent. No pump tails it."""
+    p = os.path.expanduser(str(inbox))
+    return (p[:-len(".jsonl")] if p.endswith(".jsonl") else p) + ".pull.jsonl"
+
+
+def declared_mode(inbox):
+    """What the session's oss server declared in <inbox>.lock ('pull' or 'channel'), if that pid is alive."""
+    try:
+        with open(os.path.expanduser(inbox) + ".lock", errors="replace") as fh:
+            words = fh.read(200).split()
+        pid = int(words[1][4:]) if len(words) > 1 and words[1].startswith("pid=") else 0
+        if words[0] in ("pull", "channel") and pid > 0:
+            try:
+                os.kill(pid, 0)
+            except PermissionError:
+                pass
+            return words[0]
+    except (OSError, ValueError, IndexError):
+        pass
+    return None
+
+
+def _sources(inbox, mode=None):
+    """The pull inbox, plus the channel inbox when nothing pumps it (pull mode): its unread tail is ours to read."""
+    inbox = os.path.expanduser(inbox)
+    srcs = [pull_path_of(inbox)]
+    if (mode or declared_mode(inbox)) == "pull":
+        srcs.append(inbox)
+    return srcs
+
+
+def _unread(path):
+    """([(record or None, end offset)], inode) for every whole line after the cursor."""
+    ino, off = _read_cursor(path + ".cursor")
+    try:
+        st = os.stat(path)
+    except FileNotFoundError:
+        return [], 0
+    if st.st_ino != ino or st.st_size < off:
+        off = 0
+    with open(path, "rb") as fh:
+        fh.seek(off)
+        data = fh.read(st.st_size - off)
+    out, pos = [], off
+    while b"\n" in data:
+        line, data = data.split(b"\n", 1)
+        pos += len(line) + 1
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            rec = None
+        out.append((rec if isinstance(rec, dict) and rec.get("text") else None, pos))
+    return out, st.st_ino
+
+
+def _safe_id(v):
+    return re.sub(r"[^A-Za-z0-9._:-]", "", str(v or ""))[:120]
+
+
+def render(rec, limit=None):
+    """One message as the channel event it replaces. The body cannot close the wrapper."""
+    mid = _safe_id(rec.get("id"))
+    text = str(rec.get("text", "")).replace("</channel", "<\\/channel")
+    if limit and len(text) > limit:
+        text = text[:limit] + f"\n[... truncated: oss_inbox with id {mid} returns the full text]"
+    return f'<channel source="oss" message_id="{mid}">\n{text}\n</channel>'
+
+
+def pull_messages(inbox, mode=None, limit=PULL_LIMIT, mark=True, budget=None, per_msg=None):
+    """Read unread records oldest first and move each source's cursor past what was returned (mark=False peeks).
+    Returns (rendered messages, how many more are still unread). A cursor lock serialises the hook and the tool."""
+    import fcntl
+    msgs, more, used, seen = [], 0, 0, set()
+    for path in _sources(inbox, mode):
+        if not os.path.exists(path):
+            continue
+        lfd = os.open(path + ".cursor.lock", os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            fcntl.flock(lfd, fcntl.LOCK_EX)
+            items, ino = _unread(path)
+            new_off, stopped = None, False
+            for rec, end in items:
+                if stopped:
+                    more += rec is not None
+                    continue
+                if rec is None or _safe_id(rec.get("id")) in seen:
+                    new_off = end          # unreadable or a duplicate: step over it
+                    continue
+                text = render(rec, per_msg)
+                if len(msgs) >= limit or (budget and msgs and used + len(text) > budget):
+                    stopped, more = True, more + 1
+                    continue
+                seen.add(_safe_id(rec.get("id")))
+                msgs.append(text)
+                used += len(text)
+                new_off = end
+            if mark and new_off is not None:
+                _write_cursor(path + ".cursor", ino, new_off)
+        finally:
+            os.close(lfd)
+    return msgs, more
+
+
+def find_message(inbox, msg_id):
+    """Any message in this agent's inboxes by id, read or not."""
+    want = _safe_id(msg_id)
+    for path in (pull_path_of(inbox), os.path.expanduser(inbox)):
+        try:
+            with open(path, "rb") as fh:
+                for line in fh:
+                    try:
+                        rec = json.loads(line)
+                    except ValueError:
+                        continue
+                    if isinstance(rec, dict) and rec.get("text") and _safe_id(rec.get("id")) == want:
+                        return render(rec)
+        except OSError:
+            continue
+    return None
+
+
+def pulled_text(msgs, more, hint="call oss_inbox again"):
+    out = PULL_HEADER.format(n=len(msgs)) + "\n\n" + "\n\n".join(msgs)
+    if more:
+        out += f"\n\n({more} more unread: {hint}.)"
+    return out
+
+
+def hook_main(argv=()):
+    """Claude Code hook (UserPromptSubmit, PostToolUse, SessionStart): add unread OSS mail as additionalContext, at
+    most once per HOOK_INTERVAL_S per inbox. Never fails the hook: any problem exits 0 with no output.
+    --peek prints what would be added and marks nothing (no throttle)."""
+    peek = "--peek" in argv
+    try:
+        inbox = os.environ.get("AB_CHANNEL_INBOX", "")
+        if not inbox:
+            return 0
+        try:
+            ev = json.loads(sys.stdin.read() or "{}") if not peek else {}
+        except ValueError:
+            ev = {}
+        event = ev.get("hook_event_name") if isinstance(ev, dict) else None
+        if not peek and event not in ("UserPromptSubmit", "PostToolUse", "SessionStart"):
+            return 0
+        if not peek:
+            stamp = pull_path_of(inbox) + ".hook"
+            interval = float(os.environ.get("OSS_HOOK_INTERVAL", HOOK_INTERVAL_S))
+            try:
+                if time.time() - os.stat(stamp).st_mtime < interval:
+                    return 0
+            except FileNotFoundError:
+                pass
+            os.makedirs(os.path.dirname(stamp), mode=0o700, exist_ok=True)
+            os.close(os.open(stamp, os.O_WRONLY | os.O_CREAT, 0o600))
+            os.utime(stamp)
+        msgs, more = pull_messages(inbox, mark=not peek, budget=HOOK_BUDGET, per_msg=HOOK_MSG_MAX)
+        if not msgs:
+            return 0
+        text = pulled_text(msgs, more, hint="call oss_inbox to read them")
+        if peek:
+            sys.stdout.write(text + "\n")
+        else:
+            sys.stdout.write(json.dumps({"hookSpecificOutput": {"hookEventName": event, "additionalContext": text}}))
+        sys.stdout.flush()
+    except Exception as e:  # noqa: BLE001
+        _log("hook-failed", error=type(e).__name__)
+    return 0
 
 
 PROTOCOL = "2025-06-18"
@@ -244,6 +473,24 @@ PEER_TOOLS = [{
 BINDING_FILE = os.environ.get("AB_BINDING_FILE", "")
 if BINDING_FILE:
     TOOLS = TOOLS + PEER_TOOLS
+INBOX_TOOL = {
+    "name": "oss_inbox",
+    "description": "List and read unread OSS mailbox messages, then mark them read. Sessions that cannot take channel "
+                   "events (Bedrock, Vertex) get their mail this way and from hook context; any session may use it "
+                   "to check for missed mail. Pass id to re-read one message in full; mark_read=false only peeks.",
+    "inputSchema": {
+        "type": "object",
+        "properties": {
+            "limit": {"type": "integer", "minimum": 1, "maximum": 50, "description": "At most this many (default 20)."},
+            "mark_read": {"type": "boolean", "description": "Default true. False lists without marking them read."},
+            "id": {"type": "string", "description": "Optional. Return this one message in full, read or not."},
+        },
+        "additionalProperties": False,
+    },
+}
+# The inbox tool appears wherever this server has an agent inbox.
+if CHANNEL_INBOX:
+    TOOLS = TOOLS + [INBOX_TOOL]
 TOOL_NAMES = {t["name"] for t in TOOLS}
 
 
@@ -297,9 +544,31 @@ def daemon_call(req, path=None):
     return json.loads(buf or b"{}")
 
 
+def inbox_tool(args):
+    if not CHANNEL_INBOX:
+        return True, "this server has no agent inbox"
+    if "id" in args:
+        if not isinstance(args["id"], str) or not _safe_id(args["id"]):
+            return True, "id must be a message id"
+        found = find_message(CHANNEL_INBOX, args["id"])
+        return (False, found) if found else (True, f"no message {_safe_id(args['id'])} in this agent's inbox")
+    limit, mark = args.get("limit", PULL_LIMIT), args.get("mark_read", True)
+    if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 50:
+        return True, "limit must be a whole number from 1 to 50"
+    if not isinstance(mark, bool):
+        return True, "mark_read must be true or false"
+    msgs, more = pull_messages(CHANNEL_INBOX, mode=INBOX_MODE, limit=limit, mark=mark)
+    if not msgs:
+        return False, "No unread OSS messages."
+    text = pulled_text(msgs, more)
+    return False, text if mark else text + "\n\n(peek only: still unread)"
+
+
 def call_tool(name, args):
     if not isinstance(args, dict):
         return True, "arguments must be an object"
+    if name == "oss_inbox":
+        return inbox_tool(args)
     if name in ("oss_peer_send", "oss_peer_reply"):
         bad = [k for k in ("to", "id", "message", "send_id") if k in args and not isinstance(args[k], str)]
         if bad:
@@ -350,7 +619,7 @@ def handle(msg):
     if mid is None:
         if method == "notifications/initialized" and CHANNEL_INBOX and not getattr(handle, "started", False):
             handle.started = True
-            start_channel(CHANNEL_INBOX)
+            start_channel(CHANNEL_INBOX, mode=INBOX_MODE)
         return None   # notifications (initialized, cancelled) need no answer
     if method == "initialize":
         asked = params.get("protocolVersion")
@@ -359,7 +628,7 @@ def handle(msg):
                   "serverInfo": {"name": "oss-bridge", "version": "0.1.0"}}
         if CHANNEL_INBOX:
             result["capabilities"]["experimental"] = {"claude/channel": {}}
-            result["instructions"] = CHANNEL_INSTRUCTIONS
+            result["instructions"] = CHANNEL_INSTRUCTIONS + (PULL_NOTE.format(why=NO_CHANNEL) if NO_CHANNEL else "")
     elif method == "tools/list":
         result = {"tools": TOOLS}
     elif method == "tools/call":
@@ -619,8 +888,10 @@ def main(argv=None):
         return agy_main(argv)
     if len(argv) == 2 and argv[0] == "--monitor":
         return monitor_main(argv[1])
+    if argv[:1] == ["--hook"] and set(argv[1:]) <= {"--peek"}:
+        return hook_main(argv[1:])
     if argv in (["-h"], ["--help"]):
-        sys.stdout.write("usage: oss_mcp.py [--monitor INBOX] [--agy-config | --merge-agy-config PATH]\n"
+        sys.stdout.write("usage: oss_mcp.py [--monitor INBOX | --hook [--peek]] [--agy-config | --merge-agy-config PATH]\n"
                          "                 --agent NAME --binding-file PATH [options]\n")
         return 0
     if argv:

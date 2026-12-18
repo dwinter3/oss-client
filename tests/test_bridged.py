@@ -1,6 +1,12 @@
 """bridged: exactly-once injection rules from docs/AWS-ONLY-DESIGN.md section 4, against fakes. No AWS, no tmux."""
 import datetime, json, sys, tempfile, unittest  # noqa: E401
 from pathlib import Path
+import os  # noqa: E402
+
+# The suite drives channel sessions. Run from a Bedrock/Vertex shell, the inherited provider flag would put them in
+# pull mode (correctly), so scrub it; the pull-mode tests set it explicitly.
+for _k in ("CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY", "OSS_INBOX_MODE"):
+    os.environ.pop(_k, None)
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "oss"))
 import bridged as b  # noqa: E402
