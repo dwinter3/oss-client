@@ -72,20 +72,43 @@ def subject_of(body, limit=SUBJECT_MAX):
     return "(empty)"
 
 
-_STATUS_ORDER = ("BLOCKED", "FAILED", "ERROR", "QUESTION", "PUSHED", "MERGED", "DONE")
-_STATUS_RE = re.compile(r"\b(" + "|".join(_STATUS_ORDER) + r")\b")
-_STATUS_ANY_RE = re.compile(r"\b(" + "|".join(_STATUS_ORDER) + r")\b", re.I)
+LINE1_MAX = 70
+_NEG_WORDS = {"blocked": "BLOCKED", "failed": "FAILED", "failure": "FAILED", "fails": "FAILED", "fail": "FAILED",
+              "error": "ERROR", "errors": "ERROR", "cannot": "CANNOT", "can't": "CANNOT", "denied": "DENIED",
+              "refused": "REFUSED", "unable": "BLOCKED"}
+_POS_WORDS = {"done": "DONE", "passed": "PASSED", "passes": "PASSED", "succeeded": "OK", "success": "OK",
+              "successful": "OK", "successfully": "OK", "ok": "OK", "merged": "MERGED",
+              "pushed": "PUSHED", "complete": "DONE", "completed": "DONE"}
+_NEG_RE = re.compile(r"\b(" + "|".join(re.escape(w) for w in _NEG_WORDS) + r")\b", re.I)
+_POS_RE = re.compile(r"\b(" + "|".join(_POS_WORDS) + r")\b", re.I)
+_CLEAN_RE = re.compile(r"\b(?:no|zero|0|without)\s+(?:[\w-]+\s+){0,3}?(?:errors?|failures?|failed)\b", re.I)
+_QUESTION_RE = re.compile(r"\bQUESTION\b")
 _PR_RE = re.compile(r"\bPR\s?#(\d{1,6})\b")
 _HASH_RE = re.compile(r"\b(?=[0-9a-f]*\d)[0-9a-f]{7,12}\b")
+_COMMIT_RE = re.compile(r"\bcommit(?:ted)?(?:\s+as|\s*:)?\s*`?(?=[0-9a-f]*\d)([0-9a-f]{7,40})\b", re.I)
+_BRANCH_RES = (re.compile(r"\[new branch\]\s+\S+\s+->\s+([\w./-]+)"),
+               re.compile(r"[Bb]ranch\s+[`'\"]?([\w./-]+)[`'\"]?\s+(?:created|set up)"),
+               re.compile(r"[Bb]ranch\s+[`'\"]?([\w./-]+)[`'\"]?\s+(?:was\s+)?(?:pushed|committed)"))
 _TASK_TAG_RE = re.compile(r"\[task:\s*([A-Za-z0-9._-]{1,24})\s*\]", re.I)
-_TASK_HEAD_RE = re.compile(r"^\W{0,3}([A-Z][A-Z0-9]{1,7}-\d{1,4})\b[\s:.\-–—]*")
-LINE1_MAX = 70
+_TASK_ID_RE = re.compile(r"\b(?!(?:SHA|UTF|HTTP|TLS|ISO|AES|RSA|MD|X)-)([A-Z][A-Z0-9]{1,7}-\d{1,4}[a-z]?)\b")
+_TAGS_RE = re.compile(r"\[(?:project|task|repo|needs-lead|prio|priority)\s*:[^\]]*\]\s*", re.I)
+_LEAD_STATUS_RE = re.compile(r"^(?:[A-Z][A-Z0-9]{1,7}-\d{1,4}[a-z]?[\s:]+)?(DONE|PASSED|FAILED|BLOCKED|PUSHED|MERGED|ERROR|QUESTION|PARTIAL)\b")
+_FORMAT_RE = re.compile(r"^(DONE|PASSED|FAILED|BLOCKED|PUSHED|MERGED|QUESTION|ERROR|PARTIAL|OK)\s+"
+                        r"([A-Z][A-Z0-9]{1,7}-\d{1,4}[a-z]?)\s*:\s*(.*)$")
+_NOISE_RE = re.compile(r"""^(?:\*\s*\[|To\s|branch\s+'|remote:|\$\s|>\s|\+\+\+|---|@@|diff\s|index\s+[0-9a-f]|
+    Traceback|File\s+"|```|~~~|https?://\S+$|[+-][^\s-]|\+\s|github\.com$|✓\s+Logged|Token\b|\w[\w./-]*\.\.\w[\w./-]*\s)""",
+                       re.X)
+_FILLER_RE = re.compile(r"^(?:all\s+done|done|ok|okay|sure|completed?|finished|noted)\b[\s.!:,;—–-]*", re.I)
+_SHORT_PREFIXES = ("bt-oss-", "bt-bridge-", "bt-", "oss-")
+_HARNESSES = ("grok", "agy", "codex", "claude", "opencode", "kiro", "gemini")
 
 
 def _short_name(name, limit=16):
     """bt-oss-web -> web, bt-bridge-lead -> lead. Courtesy only: separators used by line 1 are neutralised."""
     n = _oneline(_defang(name or "unknown"), 64)
-    for pre in ("bt-oss-", "bt-bridge-", "bt-", "oss-"):
+    if n.startswith("human:"):
+        return "human"
+    for pre in _SHORT_PREFIXES:
         if n.startswith(pre) and len(n) > len(pre):
             n = n[len(pre):]
             break
@@ -94,69 +117,195 @@ def _short_name(name, limit=16):
     return n[:limit] or "unknown"
 
 
-def summary_of(m, hint=None, me=None, limit=LINE1_MAX):
-    """Line 1 for the human: "<glyph> <sender>[·hint] [→ to] [TASK] [STATUS ref] · <gist>", at most `limit`
-    characters. Glyph: ↩ reply, ✉ message from a person or bot, ⇢ peer request, ⚠ BLOCKED/FAILED/ERROR,
-    ✓ DONE/PUSHED/MERGED. The sender, recipient and hint come from hub-verified fields and daemon config;
-    everything taken from the body is defanged and one printable line. A courtesy, not a trust anchor."""
-    body = str(m.get("message") or "")
-    first = ""
-    for line in body.splitlines():
-        first = _oneline(_defang(line), 400)
-        if first:
+def _md_strip(s):
+    s = s.replace("**", "").replace("__", "").replace("`", "")
+    s = re.sub(r"^\s*(?:#{1,6}\s+|[-•*]\s+|\d{1,2}[.)]\s+)", "", s)
+    return _oneline(s, 400)
+
+
+def _body_lines(body, n=40):
+    """Defanged, one-line, markdown-light lines of a body; tool output (git, diffs, traces, URLs) dropped."""
+    out = []
+    for raw in str(body or "")[:6000].splitlines():
+        line = _oneline(_defang(raw), 400)
+        if not line or _NOISE_RE.match(line):
+            continue
+        line = _md_strip(_TAGS_RE.sub("", line)).strip()
+        if line:
+            out.append(line)
+        if len(out) >= n:
             break
-    task = None
-    t = _TASK_TAG_RE.search(_defang(body))
+    return out
+
+
+def context_of(orig_message):
+    """What a reply answers: the original's [task: X] or leading/embedded task id, else its subject cut at the
+    first clause break, so "Lane setup test (lane-mix). In your ..." gives "Lane setup test"."""
+    body = _defang(str(orig_message or ""))
+    t = _TASK_TAG_RE.search(body)
     if t:
-        task = t.group(1)
-        first = _TASK_TAG_RE.sub(" ", first, count=1)
+        return t.group(1)
+    lines = _body_lines(body, 3)
+    if not lines:
+        return ""
+    t = _TASK_ID_RE.search(lines[0])
+    if t:
+        return t.group(1)
+    return re.split(r"\s*[(.:;,!?]\s*|\s+[-–—]\s+", lines[0], maxsplit=1)[0][:18].strip()
+
+
+def _status_of(text):
+    """(kind, KEYWORD) with kind "bad" (⚠), "good" (✓) or None. "no ... errors" is good, never bad."""
+    clean = _CLEAN_RE.search(text)
+    t = _CLEAN_RE.sub(" ", text)
+    n = _NEG_RE.search(t)
+    if n:
+        return "bad", _NEG_WORDS[n.group(1).lower()]
+    p = _POS_RE.search(t)
+    if p:
+        return "good", _POS_WORDS[p.group(1).lower()]
+    if clean:
+        return "good", "OK"
+    return None, None
+
+
+def _facts(body):
+    """Compress "Branch X created ... committed as H" into "H on X"; a bare push into "pushed X"."""
+    body = _defang(str(body or ""))[:6000]
+    c = _COMMIT_RE.search(body)
+    branch = next((m.group(1) for m in (r.search(body) for r in _BRANCH_RES) if m), None)
+    pr = _PR_RE.search(body)
+    if c and branch:
+        s = f"{c.group(1)[:8]} on {branch}"
+    elif branch and re.search(r"\[new branch\]|\bpush(?:ed)?\b", body, re.I):
+        s = f"pushed {branch}"
+    elif c:
+        s = f"commit {c.group(1)[:8]}"
     else:
-        h = _TASK_HEAD_RE.match(first)
-        if h:
-            task, first = h.group(1), first[h.end():]
-    first = first.strip()
-    status = None
-    st = _STATUS_RE.findall(first)
-    if st:
-        status = min(st, key=_STATUS_ORDER.index)
-    else:
-        lead = _STATUS_ANY_RE.match(first.lstrip("[( "))
+        return None
+    return s + (f", PR #{pr.group(1)}" if pr else "")
+
+
+def _score(content, status_counts=True):
+    s = 0
+    if status_counts and _status_of(content)[0] and not _CLEAN_RE.fullmatch(content.strip(" .")):
+        s += 3
+    s += 2 * bool(_HASH_RE.search(content)) + 2 * bool(_PR_RE.search(content))
+    s += bool(re.search(r"\b\d+\s+(?:tests?|checks?|call sites?)\b|\btests?\s+\d+", content, re.I))
+    s += bool(re.search(r"\b(?:pushed|merged|created|committed|fixed|added)\b", content, re.I))
+    if len(content) < 10:
+        s -= 4
+    if content.endswith(":"):
+        s -= 2
+    return s
+
+
+def _parse(m, ctx):
+    """-> (task, status_kind, keyword, ref, gist), all derived from the body deterministically."""
+    lines = _body_lines(m.get("message"))
+    first_raw = next((_oneline(_defang(l), 400) for l in str(m.get("message") or "").splitlines()
+                      if _oneline(l, 400) and not _NOISE_RE.match(_oneline(l, 400))), "")
+    first_raw = _md_strip(_TAGS_RE.sub("", first_raw)) if first_raw else ""
+    t = _TASK_TAG_RE.search(_defang(str(m.get("message") or "")))
+    task = t.group(1) if t else None
+    f = _FORMAT_RE.match(first_raw)
+    if f:      # the sender followed the convention: "<STATUS> <TASK>: <outcome>", use it as written
+        kw = f.group(1)
+        kind = "bad" if kw in ("FAILED", "BLOCKED", "ERROR") else "good" if kw in ("DONE", "PASSED", "PUSHED", "MERGED", "OK") else None
+        return task or f.group(2), kind, kw, None, f.group(3)[:60]
+    if not lines:
+        return task, None, None, None, ""
+    if not task:
+        h = _TASK_ID_RE.match(lines[0]) or _TASK_ID_RE.search(lines[0])
+        task = h.group(1) if h else None
+    reply = bool(m.get("in_reply_to"))
+    lead = _LEAD_STATUS_RE.match(lines[0])
+    best = lines[0]
+    if reply:   # an outcome report: the best-scoring prose line carries the facts
+        best_score = None
+        for i, l in enumerate(lines[:20]):
+            c = _TASK_ID_RE.sub("", l) if task else l
+            sc = _score(c, status_counts=not lead) - 0.1 * i
+            if best_score is None or sc > best_score:
+                best, best_score = l, sc
+        kind, kw = _status_of(lines[0] + " " + best)
+        if kw is None:
+            kind, kw = _status_of(" ".join(lines[:12]))
+    else:       # a request or note: never infer an outcome from its prose, only from a leading STATUS word
+        if len(best) < 10 or best.endswith(":"):
+            best = lines[1] if len(lines) > 1 else best
+        kind = kw = None
         if lead:
-            status = lead.group(1).upper()
+            kw = lead.group(1)
+            kind = "bad" if kw in ("FAILED", "BLOCKED", "ERROR") else "good" if kw in ("DONE", "PASSED", "PUSHED", "MERGED") else None
+    if not kw and _QUESTION_RE.search(lines[0]):
+        kw = "QUESTION"
+    gist = (_facts(m.get("message")) if reply else None) or best
     ref = None
-    pr = _PR_RE.search(first)
-    if pr:
-        ref, first = f"PR #{pr.group(1)}", first.replace(pr.group(0), " ", 1)
-    else:
-        hm = _HASH_RE.search(first)
-        if hm and (status or _STATUS_ANY_RE.search(first)):
-            ref, first = hm.group(0), first.replace(hm.group(0), " ", 1)
-    if status:
-        first = _STATUS_ANY_RE.sub(" ", first, count=1) if _STATUS_ANY_RE.search(first) else first
-    gist = re.sub(r"\s+([,;.])", r"\1", re.sub(r"\s+", " ", first)).strip(" \t:;,.-–—|·[]()")
-    if m.get("in_reply_to"):
-        glyph = "↩"
-    elif m.get("from_kind") == "agent":
-        glyph = "⇢"
-    else:
-        glyph = "✉"
-    if status in ("BLOCKED", "FAILED", "ERROR"):
-        glyph = "⚠"
-    elif status in ("DONE", "PUSHED", "MERGED"):
-        glyph = "✓"
-    who = _short_name(m.get("from"))
+    if gist is best:
+        pr = _PR_RE.search(gist)
+        if pr:
+            ref, gist = f"PR #{pr.group(1)}", gist.replace(pr.group(0), "", 1)
+        else:
+            hm = _HASH_RE.search(gist) if kw else None
+            if hm:
+                ref, gist = hm.group(0), gist.replace(hm.group(0), "", 1)
+        if task:
+            gist = gist.replace(task, "", 1)
+        gist = re.sub(r"^(?:status|result)\s*:\s*", "", gist, flags=re.I)
+        if ctx:
+            gist = re.sub(r"^" + re.escape(ctx) + r"\b[\s:,.-]*", "", gist.strip(), flags=re.I)
+        gist = gist.strip(" \t:;,-–—|·")
+        if kw:
+            gist = re.sub(r"^(?:" + re.escape(kw) + r"|on)\b[\s.!:,;—–-]*", "", gist, flags=re.I)
+        gist = _FILLER_RE.sub("", gist.strip()) or gist
+        gist = re.sub(r"\s+([,;.])", r"\1", re.sub(r"\s+", " ", gist)).strip(" \t:;,.-–—|·[]")
+        if gist.endswith(":") or re.fullmatch(r"[(\[].*[)\]]", gist):
+            gist = ""
+    return task, kind, kw, ref, gist
+
+
+def summary_of(m, hint=None, me=None, limit=LINE1_MAX, context=None):
+    """Line 1 for the human: "<glyph> <sender>[·harness] [→ to] [TASK] [✓|⚠ STATUS] [ref] · <gist>", at most
+    `limit` characters. Glyph: ↩ reply, ✉ person/bot, ⇢ peer request; a non-reply with a status gets ⚠ (BLOCKED,
+    FAILED, ERROR, ...) or ✓ (DONE, PASSED, PUSHED, ...) instead, a reply shows it inline after its context.
+    Deterministic: a body whose first line is "<STATUS> <TASK>: <outcome>" is used as written, otherwise the gist
+    is the best-scoring prose line (tool output skipped), compressed. Sender, recipient, hint and context come from
+    hub-verified fields and daemon records; everything taken from the body is defanged and one printable line.
+    A courtesy for people, not a trust anchor."""
+    ctx = _oneline(_defang(context or ""), 18) if context else ""
+    task, kind, kw, ref, gist = _parse(m, ctx)
+    mark = {"bad": "⚠", "good": "✓"}.get(kind, "")
+    reply = bool(m.get("in_reply_to"))
+    glyph = "↩" if reply else "⇢" if m.get("from_kind") == "agent" else "✉"
+    if mark and not reply:
+        glyph = mark
+    name = _short_name(m.get("from"))
+    who = name
     if hint:
-        who += "·" + _oneline(_defang(hint), 12)
+        h = _oneline(_defang(hint), 12)
+        if h and not name.lower().startswith(h.lower()):
+            who += "·" + h
     if m.get("from_verified") is False:
         who = f"unverified {who}"
     to = m.get("to")
     if to and me and to != me:
         who += f" → {_short_name(to)}"
-    parts = [glyph, who] + [x for x in (task, status, ref) if x]
+    st = " ".join(x for x in ((mark if reply else ""), kw, ref) if x)
+    parts = [glyph, who]
+    if reply and ctx and ctx != task:
+        parts.append(ctx)
+    if task:
+        parts.append(task)
+    if st:
+        parts.append(st)
     head = " ".join(parts)
     if not gist:
         return head[:limit]
     room = limit - len(head) - 3
+    if room < 8 and len(parts) > 3:     # too little left for facts: drop the context phrase first
+        head = " ".join(p for p in parts if p != ctx or p == task)
+        room = limit - len(head) - 3
     if room < 4:
         return head[:limit]
     if len(gist) > room:
@@ -164,7 +313,7 @@ def summary_of(m, hint=None, me=None, limit=LINE1_MAX):
     return f"{head} · {gist}"
 
 
-def envelope(m, reply_cmd=None, peer_reply=False, sender_hint=None, me=None):
+def envelope(m, reply_cmd=None, peer_reply=False, sender_hint=None, me=None, context=None):
     """The visible turn. Line 1 is for the human watching the terminal (Claude Code shows only the first
     ~70 characters of a channel event): see summary_of, at most LINE1_MAX characters. Sender and recipient come
     from hub-verified fields, never from the body; the task, status and gist are body text, defanged and one
@@ -181,7 +330,7 @@ def envelope(m, reply_cmd=None, peer_reply=False, sender_hint=None, me=None):
         sender = f"peer {sender}"
         # Never advertise the bot reply path for peer mail. The bound session tool is the only return route.
         reply_cmd = "peer" if peer_reply and not m.get("in_reply_to") else None
-    first = summary_of(m, hint=sender_hint, me=me)
+    first = summary_of(m, hint=sender_hint, me=me, context=context)
     head = f"{first}\n{tag_of(m['id'])}from {sender}, authority: none]"
     if m.get("in_reply_to"):
         head += f"\n[answering your message {_defang(str(m['in_reply_to'])[:128])}]"
@@ -512,6 +661,14 @@ class Ledger:
     def owns_peer(self, msg_id, binding):
         return self.db.execute("SELECT 1 FROM peer_out WHERE id=? AND from_name=? AND generation=?",
                                (msg_id, binding["name"], binding["generation"])).fetchone() is not None
+
+    def peer_text(self, msg_id):
+        """The message text of a peer message this daemon carried (the original a reply answers), else None."""
+        r = self.db.execute("SELECT body FROM peer_out WHERE id=?", (str(msg_id),)).fetchone()
+        try:
+            return str(json.loads(r[0]).get("message") or "") if r else None
+        except (ValueError, AttributeError):
+            return None
 
     def peer_row(self, msg_id):
         r = self.db.execute("SELECT state, reason, tries, created FROM peer_out WHERE id=?", (msg_id,)).fetchone()
@@ -1338,10 +1495,38 @@ class Daemon:
         return done
 
     def _sender_hint(self, m):
-        """Harness label of the sender when it is one of this daemon's own agents (cheap, from adapter config)."""
+        """Harness of the sender when it is one of this daemon's own agents: the drop-in's `harness`, else the
+        join record's `harness`, else the binary named by a `start` command, else the adapter kind. Cheap, local."""
         try:
-            by_name = {n: a for a, n in self.names.items()}
-            return getattr(self.adapters.get(by_name.get(m.get("from"))), "harness", "") or None
+            name = m.get("from")
+            spec = self.specs.get(name) or {}
+            h = harness_of({"harness": spec.get("harness")}) if spec.get("harness") else ""
+            if not h and spec.get("inbox"):
+                rec = Path(spec["inbox"]).parent / "agent.json"
+                if rec.is_file():
+                    h = harness_of({"harness": json.loads(rec.read_text()).get("harness")})
+            if not h and spec.get("start"):
+                exe = Path(str(spec["start"]).split()[0]).name if str(spec["start"]).split() else ""
+                h = exe if exe in _HARNESSES else ""
+            if not h:
+                by_name = {n: a for a, n in self.names.items()}
+                h = getattr(self.adapters.get(by_name.get(name)), "harness", "") or ""
+            return h or None
+        except Exception:  # noqa: BLE001
+            return None
+
+    def _reply_context(self, m):
+        """For a reply, the task id or subject of the message it answers: from this daemon's own ledger, else the
+        mailbox. Best effort: any failure just means no context."""
+        parent = m.get("in_reply_to")
+        if not parent:
+            return None
+        try:
+            text = self.replies.peer_text(parent)
+            if text is None:
+                p = self.api.get_message(str(parent))
+                text = str(p.get("message") or "") if p else ""
+            return context_of(text) or None
         except Exception:  # noqa: BLE001
             return None
 
@@ -1460,7 +1645,8 @@ class Daemon:
         try:
             adapter.inject(envelope({**m, "id": msg_id}, getattr(adapter, "reply", None) or self.reply_cmd,
                                     peer_reply=peer_gen is not None and getattr(adapter, "reply", None) == "tool",
-                                    sender_hint=self._sender_hint(m), me=self.names.get(agent)), msg_id)
+                                    sender_hint=self._sender_hint(m), me=self.names.get(agent),
+                                    context=self._reply_context(m)), msg_id)
         except Exception as e:  # noqa: BLE001
             log("inject-failed", id=msg_id, attempt=attempts, error=type(e).__name__)
             self.ledger.set(msg_id, "failed", attempts=attempts)
