@@ -784,11 +784,13 @@ class ReplyTests(DaemonBase):
             c = sk.socket(sk.AF_UNIX, sk.SOCK_STREAM)
             c.connect(str(sock))
             c.close()                                  # liveness probe: nothing sent
+            time.sleep(0.01)                           # the listen backlog is 8: do not outrun accept()
         for _ in range(20):
             c = sk.socket(sk.AF_UNIX, sk.SOCK_STREAM)
             c.connect(str(sock))
             c.sendall(b'{"op": "status"}\n')
             c.close()                                  # asked, then hung up before the answer
+            time.sleep(0.01)
         time.sleep(0.5)
         self.assertEqual(seen, [])
         c = sk.socket(sk.AF_UNIX, sk.SOCK_STREAM)      # and the daemon still serves

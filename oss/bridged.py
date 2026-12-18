@@ -2033,7 +2033,7 @@ def serve_socket(daemon, path):
         gone["n"] += 1
         now = time.time()
         if now - gone["at"] >= 60:
-            log("socket-client-gone", op=op, error=type(e).__name__, count=gone["n"])
+            log("socket-client-gone", op=op, exc=type(e).__name__, count=gone["n"])
             gone["n"], gone["at"] = 0, now
 
     def answer(conn, out, op=None):
