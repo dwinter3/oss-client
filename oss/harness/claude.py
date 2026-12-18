@@ -9,7 +9,7 @@ from . import run, version_of
 
 NAME, WAKE, DEFAULT_SCOPE, SCOPES = "claude", "channel", "project", ("project", "local")
 PLUGIN, MARKETPLACE = "oss", "oss"
-TOOLS = [f"mcp__plugin_{PLUGIN}_oss__{t}" for t in ("oss_reply", "oss_send", "oss_peer_send", "oss_peer_reply")]
+TOOLS = [f"mcp__plugin_{PLUGIN}_oss__{t}" for t in ("oss_reply", "oss_send", "oss_peer_send", "oss_peer_reply", "oss_inbox")]
 
 
 def binary():
