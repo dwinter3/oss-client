@@ -2409,6 +2409,12 @@ def peer_op(daemon, req):
         return {"ok": False, "error": type(e).__name__}
 
 
+# Pending connections the kernel queues while the accept loop is busy. Every lane's shim and every liveness probe
+# connects to this one socket, and a full queue is an immediate ConnectionRefusedError (macOS) for the client, so a
+# daemon with many lanes starting together must not refuse them. 64 is far above any realistic burst and below the OS cap.
+SOCKET_BACKLOG = 64
+
+
 def serve_socket(daemon, path):
     """Owner-only unix socket for local harness tools. One JSON request per connection:
     {"op": "reply", "id": <mailbox id>, "message": <text>} -> {"ok": true, "hub_seq": n, "state": ...}."""
@@ -2430,7 +2436,7 @@ def serve_socket(daemon, path):
     finally:
         os.umask(old)
     os.chmod(path, 0o600)
-    srv.listen(8)
+    srv.listen(SOCKET_BACKLOG)
 
     gone = {"n": 0, "at": 0.0}
 

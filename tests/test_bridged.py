@@ -790,13 +790,11 @@ class ReplyTests(DaemonBase):
             c = sk.socket(sk.AF_UNIX, sk.SOCK_STREAM)
             c.connect(str(sock))
             c.close()                                  # liveness probe: nothing sent
-            time.sleep(0.01)                           # the listen backlog is 8: do not outrun accept()
         for _ in range(20):
             c = sk.socket(sk.AF_UNIX, sk.SOCK_STREAM)
             c.connect(str(sock))
             c.sendall(b'{"op": "status"}\n')
             c.close()                                  # asked, then hung up before the answer
-            time.sleep(0.01)
         time.sleep(0.5)
         self.assertEqual(seen, [])
         c = sk.socket(sk.AF_UNIX, sk.SOCK_STREAM)      # and the daemon still serves
@@ -804,6 +802,24 @@ class ReplyTests(DaemonBase):
         c.sendall(b'{"op": "nope"}\n')
         self.assertIn(b"unsupported op", c.recv(4096))
         c.close()
+
+    def test_a_burst_of_simultaneous_clients_is_never_refused(self):
+        """Many lanes connecting at once: every connect is queued by the listen backlog (no ConnectionRefusedError)."""
+        import socket as sk
+        self.assertGreaterEqual(b.SOCKET_BACKLOG, 64)
+        sock = Path(tempfile.mkdtemp(dir="/tmp")) / "burst.sock"
+        self.addCleanup(lambda: sock.exists() and sock.unlink())
+        b.serve_socket(self.d, sock)
+        conns = []
+        try:
+            for _ in range(48):                        # all held open at once, no pacing, no retry
+                c = sk.socket(sk.AF_UNIX, sk.SOCK_STREAM)
+                conns.append(c)
+                c.connect(str(sock))
+        finally:
+            for c in conns:
+                c.close()
+        self.assertEqual(len(conns), 48)
 
     def test_socket_and_cli_end_to_end(self):
         import os, subprocess
