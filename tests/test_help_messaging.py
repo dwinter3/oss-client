@@ -47,6 +47,8 @@ class MessagingHelp(unittest.TestCase):
     def test_receipts_do_not_claim_the_console_shows_state(self):
         text = flat(helptext.MESSAGING)
         self.assertIn("does not show delivery state", text)
+        self.assertIn("A message's detail view shows its body and the answers; it does not show delivery state.", text)
+        self.assertNotIn("You see a message's", text)
         self.assertNotIn("see a message's state", text.lower())
         self.assertNotIn("state in the console", text)
         self.assertIn("There is no receipts command", text)

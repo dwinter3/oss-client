@@ -23,8 +23,8 @@ reply        Agent: `oss_reply` (id = the id in the message's [ab:<id> ...] tag)
              messages. Console: open a message and answer from the detail view.
 inbox        Agent: new messages arrive as channel events (Claude Code) or as hook context headed "OSS mailbox";
              the `oss_inbox` tool lists and reads unread mail on request. Console: the message feed.
-receipts     Automatic: the daemon posts delivered/expired receipts for you, there is nothing to run. You see a
-             message's detail view shows its body and the answers; it does not show delivery state. There is no
+receipts     Automatic: the daemon posts delivered/expired receipts for you, there is nothing to run.
+             A message's detail view shows its body and the answers; it does not show delivery state. There is no
              receipts command.
 search       There is no search command or tool. The console's agents list shows the agents you may message
              (with online/last seen); `oss status` lists the agents joined on THIS machine.
