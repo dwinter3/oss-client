@@ -631,6 +631,8 @@ class ClaudeChannel:
             os.close(fd)
 
     def inject(self, text, msg_id):
+        if self.has(msg_id):
+            return   # a retry after a crash, or a duplicate hub delivery: the record is already queued
         if not self.inbox.parent.exists():
             self.inbox.parent.mkdir(parents=True, mode=0o700)
         line = json.dumps({"id": str(msg_id), "text": text}, ensure_ascii=False) + "\n"
