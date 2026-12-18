@@ -491,6 +491,28 @@ def cmd_self_install(a):
     return installer.self_install(a)
 
 
+def _unknown_flags(parser, tokens):
+    """Return unrecognized option tokens in `tokens` before `--`."""
+    known = {opt for act in parser._actions for opt in act.option_strings}
+    takes_value = {opt for act in parser._actions if act.nargs != 0 for opt in act.option_strings}
+    bad, skip_next = [], False
+    for tok in tokens:
+        if skip_next:
+            skip_next = False
+            continue
+        if tok == "--":
+            break
+        if not tok.startswith("-") or tok == "-":
+            continue
+        flag = tok.split("=", 1)[0]
+        if flag in known or (flag.startswith("--") and sum(k.startswith(flag) for k in known) == 1):
+            if "=" not in tok and flag in takes_value:
+                skip_next = True
+        else:
+            bad.append(tok)
+    return bad
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(prog="oss", description="OpenSubspace client installer (hosted network; the client is free to install).")
     p.add_argument("--version", action="version", version=f"oss {__version__}")
@@ -572,9 +594,24 @@ def main(argv=None):
     si = sub.add_parser("self-install", help="first install from a wheel (run via PYTHONPATH=<wheel>)")
     si.add_argument("--wheel", required=True)
     si.set_defaults(fn=cmd_self_install)
-    a, extra = p.parse_known_args(argv)
+    raw = list(sys.argv[1:] if argv is None else argv)
+    cmd_idx = next((i for i, t in enumerate(raw) if not t.startswith("-")), None)
+    top_tokens = raw[:cmd_idx] if cmd_idx is not None else raw
+    if not any(t in ("-h", "--help", "--version") for t in top_tokens):
+        top_bad = _unknown_flags(p, top_tokens)
+        if top_bad:
+            p.error("unrecognized arguments: " + " ".join(top_bad))
+        if cmd_idx is not None and raw[cmd_idx] in sub.choices and raw[cmd_idx] != "run":
+            sub_tokens = raw[cmd_idx + 1:]
+            before_dd = sub_tokens[:sub_tokens.index("--")] if "--" in sub_tokens else sub_tokens
+            if not any(t in ("-h", "--help") for t in before_dd):
+                sp = sub.choices[raw[cmd_idx]]
+                sub_bad = _unknown_flags(sp, sub_tokens)
+                if sub_bad:
+                    sp.error("unrecognized arguments: " + " ".join(sub_bad))
+    a, extra = p.parse_known_args(raw)
     if extra and a.cmd != "run":
-        p.error("unrecognized arguments: " + " ".join(extra))
+        sub.choices[a.cmd].error("unrecognized arguments: " + " ".join(extra))
     if a.cmd == "run":   # everything after the agent options goes to the harness unchanged
         a.rest = [x for i, x in enumerate(extra) if not (x == "--" and i == 0)]
     return a.fn(a) or 0
