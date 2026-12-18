@@ -628,13 +628,17 @@ class WakeSocket:
     DEAD_AFTER_S = 420          # nothing heard (not even a pong) for this long: the socket is dead
     BACKOFF_MAX_S = 60
 
-    def __init__(self, url, key, agents, event):
+    def __init__(self, url, key, agents, event, *, now=time.monotonic, wait=None, grace_s=None):
         self.url, self.key, self.agents, self.event = url, key, agents, event   # agents: callable -> list of agent ids
         self.up = False
         self.sock = None
         self._sent = set()
         self._lock = threading.Lock()
         self._stop = threading.Event()
+        self._now = now
+        self._wait = wait if wait is not None else self._stop.wait
+        if grace_s is not None:
+            self.GRACE_S = grace_s
 
     def start(self):
         threading.Thread(target=self._run, daemon=True, name="wake-ws").start()
@@ -727,14 +731,17 @@ class WakeSocket:
         self._sent = set()
         self.sock.settimeout(30)
         self.subscribe()
-        self.up = True
-        self.event.set()                      # the one catch-up read for this connection
-        last_heard = last_ping = time.monotonic()
+        last_heard = last_ping = began = time.monotonic()
+        if not self._sent:                    # nothing to subscribe to yet: connected is all there is
+            self.up = True
+            self.event.set()
         while not self._stop.is_set():
             try:
                 op, fin, data = self._recv_frame()
             except socket.timeout:
                 now = time.monotonic()
+                if not self.up and now - began > 15:
+                    raise OSError("wake subscribe not acknowledged")   # fail closed: stay on the SQS fallback
                 if now - last_heard > self.DEAD_AFTER_S:
                     raise OSError("wake socket silent")
                 if now - last_ping >= self.PING_EVERY_S:
@@ -754,36 +761,42 @@ class WakeSocket:
                     continue
                 if msg.get("t") == "wake":
                     self.event.set()
+                elif msg.get("t") == "subscribed":
+                    if not self.up:
+                        self.up = True        # push is trusted only once the hub has acknowledged the subscription
+                        self.event.set()      # the one catch-up read for this connection
                 elif msg.get("t") == "error":
                     log("wake-sub-error", detail=str(msg.get("error"))[:80])
+                    raise OSError("wake subscribe refused")
 
     GRACE_S = 45                # the API drops every connection after 2 h; a reconnect inside this is routine, not an alarm
+    WARN_EVERY_S = 300          # once past GRACE_S, emit wake-down at most once per 5 minutes
 
     def _run(self):
-        backoff, down_since, warned = 1, None, 0.0
+        backoff, down_since, warned = 1, None, None
         while not self._stop.is_set():
             try:
                 self._connect()
                 backoff = 1
                 if down_since is not None:
-                    log("wake-up", down_s=round(time.monotonic() - down_since))
+                    log("wake-up", down_s=round(self._now() - down_since))
                 else:
                     log("wake-up")
-                down_since, warned = None, 0.0
+                down_since, warned = None, None
                 self._session()
             except Exception as e:  # noqa: BLE001
-                now = time.monotonic()
+                now = self._now()
                 if down_since is None:
                     down_since = now
                 # WARN (shipped to the hub, alarmed there) only once the socket has stayed down past the grace period,
                 # then at most every 5 minutes: the slow SQS fallback is what is carrying mail meanwhile.
-                if now - down_since >= self.GRACE_S and now - warned >= 300:
+                if now - down_since >= self.GRACE_S and (warned is None or now - warned >= self.WARN_EVERY_S):
                     log("wake-down", why=type(e).__name__, down_s=round(now - down_since))
                     warned = now
             self.up = False
             self.event.set()                  # let the daemon notice and switch to its fallback
             self._close()
-            self._stop.wait(backoff + (os.urandom(1)[0] / 255.0))
+            self._wait(backoff + (os.urandom(1)[0] / 255.0))
             backoff = min(self.BACKOFF_MAX_S, backoff * 2)
 
 
@@ -2283,20 +2296,22 @@ class Daemon:
         """Zero-wait SQS receives until the queue is empty. Returns (outcomes, seconds until a stuck message needs another look or None)."""
         total = []
         for _ in range(20):
-            out = self.run_once(wait=0)
+            out = self.run_once(wait=1)   # 1 s long poll: a short poll can miss messages on some servers
             total += out
             if not out:
                 break
         stuck = [o for o in total if o not in DRAIN_DONE]
         if not stuck:
             return total, None
+        if "error" in stuck:               # still in flight under its receive lease: look again once it expires
+            return total, LEASE_S + 2
         return total, (HOLD_S if all(str(o).startswith("held") for o in stuck) else RETRY_S)
 
     def run(self, reconcile_every=RECONCILE_S):
         backoff = 1
         last_wall, last_mono = time.time(), time.monotonic()
         next_reconcile = 0.0
-        next_drain = 0.0
+        next_drain, retries = 0.0, 0
         ws = getattr(self, "wake", None)   # NO-POLL: a WakeSocket, or None (then the SQS long-poll is the only path)
         while True:
             if time.monotonic() >= next_reconcile:
@@ -2315,8 +2330,16 @@ class Daemon:
                     woke = self.wake_event.wait(timeout=WAKE_TICK_S)
                     if woke:
                         self.wake_event.clear()   # cleared before the drain, so a frame during it is seen next turn
+                    try:
+                        self.settle_pulled()      # local file check: a Bedrock session's pull inbox is acked within one tick
+                    except Exception as e:  # noqa: BLE001
+                        log("settle-pulled-error", error=type(e).__name__)
                     if woke or time.monotonic() >= next_drain:
-                        _, again = self.drain()
+                        got, again = self.drain()
+                        if again:
+                            retries = 0
+                        elif not woke and not got and retries < 4 and next_drain != float("inf"):
+                            again, retries = RETRY_S, retries + 1   # a timer drain that found nothing: the hidden message may need a little longer
                         next_drain = time.monotonic() + again if again else float("inf")
                 else:
                     self.run_once()        # the slow fallback: only while the wake socket is down (or not configured)
