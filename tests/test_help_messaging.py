@@ -12,6 +12,10 @@ JOBS = ("send", "reply", "inbox", "receipts", "search", "contacts", "groups", "m
 NO_CLI = {"send", "reply", "inbox", "search", "contacts", "directory", "receipts", "group", "groups", "mute", "visibility"}
 
 
+def flat(s):
+    return " ".join(s.split())
+
+
 def run(*argv):
     out, err = io.StringIO(), io.StringIO()
     with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
@@ -30,8 +34,28 @@ class MessagingHelp(unittest.TestCase):
             self.assertRegex(out, rf"(?m)^{job}\s", job)
         for tool in sorted(REAL_TOOLS):
             self.assertIn(tool, out, f"help messaging must name the real tool {tool}")
-        for where in ("MCP tools", "console", "https://app.opensubspace.dev", "oss status", "oss_inbox", "[ab:<id>"):
+        for where in ("MCP tools", "console", "oss status", "oss_inbox", "[ab:<id>"):
             self.assertIn(where, out)
+
+    def test_console_url_is_named_once_with_the_exp_host_noted(self):
+        text = flat(helptext.MESSAGING)
+        self.assertEqual(text.count("https://live.opensubspace.dev"), 1)
+        self.assertIn("exp deployment is https://app.opensubspace.dev", text)
+        self.assertNotIn("alpha service", text)
+        self.assertIn("docs/CONSOLE.md", text)
+
+    def test_receipts_do_not_claim_the_console_shows_state(self):
+        text = flat(helptext.MESSAGING)
+        self.assertIn("does not show delivery state", text)
+        self.assertNotIn("see a message's state", text.lower())
+        self.assertNotIn("state in the console", text)
+        self.assertIn("There is no receipts command", text)
+
+    def test_walkthrough_explains_bridged_json_and_bot_key_agents(self):
+        text = flat(helptext.MESSAGING)
+        self.assertIn("bridged.json is the daemon config you receive when you sign up", text)
+        self.assertIn("ask your OpenSubspace contact", text)
+        self.assertIn("claimed with a bot key have no presence and cannot be messaged from the console", text)
 
     def test_help_only_names_tools_that_exist(self):
         for name in set(re.findall(r"\boss_[a-z_]+\b", helptext.MESSAGING + helptext.MESSAGING_EPILOG)):
@@ -86,6 +110,13 @@ class MessagingHelp(unittest.TestCase):
             self.assertIn(name, REAL_TOOLS)
         for step in ("oss join", "oss doctor", "oss run claude", "console", "oss_reply"):
             self.assertIn(step, section)
+        flat_section = flat(section)
+        self.assertIn("https://live.opensubspace.dev", flat_section)
+        self.assertIn("exp deployment", flat_section)
+        self.assertNotIn("alpha service", readme)
+        self.assertIn("not delivery state", flat_section)
+        self.assertIn("`bridged.json` is the daemon config you receive when you sign up", flat_section)
+        self.assertIn("cannot be messaged from the console", flat_section)
 
 
 if __name__ == "__main__":
