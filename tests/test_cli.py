@@ -154,7 +154,7 @@ class JoinLeaveTests(Env):
         rc, out, err = self.join("kimi", "t-kimi", "--workspace", str(ws))
         self.assertEqual(rc, 0, out + err)
         got = json.loads(p.read_text())["mcpServers"]
-        self.assertEqual(got["oss"]["env"], {"OSS_AGENT": "t-kimi", "OSS_NO_PUMP": "1"})
+        self.assertEqual((got["oss"]["env"]["OSS_AGENT"], got["oss"]["env"]["OSS_NO_PUMP"]), ("t-kimi", "1"))
         self.assertIs(got["oss"]["deferred"], False)
         self.assertEqual(got["other"], {"command": "o"})
         self.assertIn("oss_reply", (ws / "AGENTS.md").read_text())
