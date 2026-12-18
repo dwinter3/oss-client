@@ -38,6 +38,8 @@ def path(ctx):
         return home / ".config" / "opencode" / "AGENTS.md" if ctx.scope == "user" else ctx.workspace / "AGENTS.md"
     if h == "grok":
         return home / ".grok" / "AGENTS.md" if ctx.scope == "user" else ctx.workspace / "AGENTS.md"
+    if h == "kimi":
+        return home / ".kimi-code" / "AGENTS.md" if ctx.scope == "user" else ctx.workspace / "AGENTS.md"
     raise ValueError(f"no etiquette file for {h}")
 
 

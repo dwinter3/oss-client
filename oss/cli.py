@@ -7,7 +7,7 @@ from .daemonclient import ask
 from .harness import Ctx, registry, version_of
 
 NAME_RE = bridged.NAME_RE
-MIN_VERSIONS = {"claude": (2, 1, 292), "opencode": (2, 5, 0), "codex": (0, 170, 0), "grok": (1, 0, 100), "agy": (1, 5, 0)}
+MIN_VERSIONS = {"claude": (2, 1, 292), "opencode": (2, 5, 0), "codex": (0, 170, 0), "grok": (1, 0, 100), "agy": (1, 5, 0), "kimi": (2, 10, 0)}
 
 
 def say(msg=""):
@@ -518,7 +518,7 @@ def main(argv=None):
     s = sub.add_parser("status", help="list agents joined on this machine")
     s.set_defaults(fn=cmd_status)
     r = sub.add_parser("run", help="launch a harness with the right flags")
-    r.add_argument("harness", choices=["claude", "opencode", "agy", "codex", "grok"])
+    r.add_argument("harness", choices=["claude", "opencode", "agy", "codex", "grok", "kimi"])
     r.add_argument("--agent", required=True)
     r.add_argument("--print", action="store_true", help="print the command instead of running it")
     r.set_defaults(fn=cmd_run)

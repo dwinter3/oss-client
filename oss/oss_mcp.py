@@ -103,6 +103,9 @@ class SeenIds:
         self.ids.add(msg_id)
 
 
+ONCE = False   # --once: exit after the first message has been written and its cursor saved
+
+
 def channel_pump(inbox, stop=None, poll=0.2, delay=0.0):
     """Tail the inbox from the saved cursor and emit each record as a channel event. The cursor moves only after
     the event is written, so a restart re-sends at most the one record in flight (the tag lets the model skip it).
@@ -135,6 +138,7 @@ def channel_pump(inbox, stop=None, poll=0.2, delay=0.0):
                     except ValueError:
                         rec = None
                     mid = str(rec.get("id", "")) if isinstance(rec, dict) else ""
+                    emitted = False
                     if mid and mid in seen:
                         _log("channel-duplicate-suppressed", id=mid)
                     elif isinstance(rec, dict) and rec.get("text"):
@@ -146,12 +150,16 @@ def channel_pump(inbox, stop=None, poll=0.2, delay=0.0):
                             # The client cannot be reached: exit, which drops the lock, so the daemon holds new mail.
                             _log("channel-stdout-failed", error=type(e).__name__)
                             os._exit(0)
+                        emitted = True
                         seen.add(mid)   # after the event, before the cursor: a crash between them can only repeat
                     else:
                         _log("channel-skipped-record", offset=offset + len(line) + 1)
                     # The offset moves only after the event is out; a failed cursor write re-sends this one record.
                     _write_cursor(cur_path, ino, offset + len(line) + 1)
                     offset += len(line) + 1
+                    if ONCE and emitted:
+                        sys.stdout.flush()
+                        os._exit(0)
         except OSError as e:
             _log("channel-pump-error", error=type(e).__name__)
         except Exception as e:  # noqa: BLE001
@@ -661,6 +669,15 @@ def monitor_main(inbox):
         time.sleep(3600)
 
 
+def once_main(inbox):
+    """Kimi Code: `oss_mcp.py --once <inbox>` as a background task. Blocks until one message arrives, prints it as one
+    plain line and exits (0), so the harness reports the finished task to the model, which re-arms. The cursor moves
+    before exit, so nothing repeats and mail that lands between two arms waits in the inbox."""
+    global ONCE
+    ONCE = True
+    return monitor_main(inbox)
+
+
 def serve_main():
     for line in sys.stdin:
         line = line.strip()
@@ -888,6 +905,8 @@ def main(argv=None):
         return agy_main(argv)
     if len(argv) == 2 and argv[0] == "--monitor":
         return monitor_main(argv[1])
+    if len(argv) == 2 and argv[0] == "--once":
+        return once_main(argv[1])
     if argv[:1] == ["--hook"] and set(argv[1:]) <= {"--peek"}:
         return hook_main(argv[1:])
     if argv in (["-h"], ["--help"]):

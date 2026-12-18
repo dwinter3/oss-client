@@ -257,8 +257,9 @@ class InboxToolTests(Base):
             init = json.loads(p.stdout.readline())
             self.assertIn("CLAUDE_CODE_USE_BEDROCK", init["result"]["instructions"])
             deadline = time.time() + 10
-            while time.time() < deadline and not Path(str(self.inbox) + ".lock").read_text(errors="replace").strip():
-                time.sleep(0.05)
+            lock = Path(str(self.inbox) + ".lock")
+            while time.time() < deadline and not (lock.exists() and lock.read_text(errors="replace").strip()):
+                time.sleep(0.05)   # the lock file may not exist yet: that was a race, not a failure
             self.assertEqual(Path(str(self.inbox) + ".lock").read_text().split()[0], "pull")
             self.assertTrue(b.ClaudeChannel(self.inbox).available())
             self.assertEqual(b.ClaudeChannel(self.inbox).mode(), "pull")
