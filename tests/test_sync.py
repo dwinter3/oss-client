@@ -1,6 +1,6 @@
 """Capture/hydrate tests. Synthetic fixtures only: every transcript, memory and secret below is invented and built
 at run time (secrets from fragments), so no real data and no scanner-bait literals live in this repo."""
-import io, json, os, sys, tempfile, unittest
+import contextlib, io, json, os, sys, tempfile, unittest
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
@@ -393,7 +393,7 @@ class TestCli(T):
         buf = io.StringIO()
         with redirect_stdout(buf):
             rc = cli.main(["capture", "--harness", "claude", "--out", str(self.root / "o"), "--workspace", str(ws),
-                           "--user-home", str(home), "--full"])
+                           "--user-home", str(home), "--full", "--plaintext"])
             tw = self.root / "tw"
             tw.mkdir()
             rc2 = cli.main(["hydrate", "--harness", "codex", "--in", str(self.root / "o"), "--workspace", str(tw)])
@@ -567,6 +567,55 @@ class TestCli(T):
             hydrate.hydrate("claude", empty, self.root)
         self.assertIsInstance(e.exception, ValueError)
         self.assertIn(f"no capture data found in {empty}; did you mean ", str(e.exception))
+
+    def cap_args(self, home, ws, out, *extra):
+        return ["capture", "--harness", "claude", "--out", str(out), "--workspace", str(ws), "--user-home", str(home), *extra]
+
+    def test_capture_refuses_unencrypted_output_without_the_plaintext_flag(self):
+        home, ws = claude_home(self.root)
+        out = self.root / "o"
+        with self.assertRaises(SystemExit) as e:
+            cli.main(self.cap_args(home, ws, out))
+        msg = str(e.exception)
+        self.assertIn("refusing to write unencrypted", msg)
+        self.assertIn("--plaintext", msg)
+        self.assertIn(str(out), msg)
+        self.assertFalse(out.exists(), "nothing may be written before the operator accepts plaintext")
+
+    def test_capture_with_plaintext_warns_loudly_and_states_location_and_encryption(self):
+        home, ws = claude_home(self.root)
+        out = self.root / "o"
+        so, se = io.StringIO(), io.StringIO()
+        with redirect_stdout(so), contextlib.redirect_stderr(se):
+            rc = cli.main(self.cap_args(home, ws, out, "--plaintext"))
+        self.assertEqual(rc, 0)
+        self.assertIn("WARNING", se.getvalue())
+        self.assertIn("UNENCRYPTED", se.getvalue())
+        self.assertIn(str(out), se.getvalue())
+        self.assertIn("oss push", se.getvalue())
+        self.assertIn(f"location: {out}", so.getvalue())
+        self.assertIn("encryption: NONE", so.getvalue())
+        objs = list(out.glob("personal/*/*/*/*.json.enc"))
+        self.assertTrue(objs)
+        self.assertTrue(all(json.loads(o.read_text())["alg"] == "none" for o in objs))
+        self.assertEqual(json.loads((out / "summary.json").read_text())["alg"], "none")
+
+    def test_capture_help_states_location_encryption_and_the_flag(self):
+        so = io.StringIO()
+        with redirect_stdout(so), self.assertRaises(SystemExit) as e:
+            cli.main(["capture", "--help"])
+        self.assertEqual(e.exception.code, 0)
+        text = " ".join(so.getvalue().split())
+        for want in ("--plaintext", "UNENCRYPTED", "ENCRYPTION: none", "LOCATION", "~/.oss/context", "oss push"):
+            self.assertIn(want, text)
+
+    def test_capture_unsupported_encrypted_alg_fails_without_writing(self):
+        home, ws = claude_home(self.root)
+        out = self.root / "o"
+        with self.assertRaises(SystemExit) as e:
+            cli.main(self.cap_args(home, ws, out, "--alg", "aes256gcm+kms"))
+        self.assertIn("data key", str(e.exception))
+        self.assertFalse(list(out.glob("**/*.json.enc")) if out.exists() else [])
 
 
 if __name__ == "__main__":

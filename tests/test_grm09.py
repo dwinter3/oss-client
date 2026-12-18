@@ -42,7 +42,7 @@ class CaptureEmptyAndFutureSinceTests(unittest.TestCase):
             self._seed_claude_history(home)
 
             rc, out, err = self.invoke(
-                "capture", "--harness", "claude", "--out", str(out_dir),
+                "capture", "--plaintext", "--harness", "claude", "--out", str(out_dir),
                 "--user-home", str(home), "--since", "2099-01-01",
             )
             self.assertEqual(rc, 2)
@@ -60,7 +60,7 @@ class CaptureEmptyAndFutureSinceTests(unittest.TestCase):
                 with self.subTest(harness=harness):
                     target = out_dir / harness
                     rc, out, err = self.invoke(
-                        "capture", "--harness", harness, "--out", str(target),
+                        "capture", "--plaintext", "--harness", harness, "--out", str(target),
                         "--user-home", str(home),
                     )
                     self.assertEqual(rc, 1)
@@ -77,7 +77,7 @@ class CaptureEmptyAndFutureSinceTests(unittest.TestCase):
             self._seed_claude_history(home, ts="2020-01-01T00:00:00Z")
 
             rc, out, err = self.invoke(
-                "capture", "--harness", "claude", "--out", str(out_dir),
+                "capture", "--plaintext", "--harness", "claude", "--out", str(out_dir),
                 "--user-home", str(home), "--since", "2024-01-01",
             )
             self.assertEqual(rc, 1)
@@ -93,11 +93,13 @@ class CaptureEmptyAndFutureSinceTests(unittest.TestCase):
             self._seed_claude_history(home, ts="2026-01-15T10:00:00Z")
 
             rc, out, err = self.invoke(
-                "capture", "--harness", "claude", "--out", str(out_dir),
+                "capture", "--plaintext", "--harness", "claude", "--out", str(out_dir),
                 "--user-home", str(home), "--since", "2026-01-01",
             )
             self.assertEqual(rc, 0, err)
-            self.assertEqual(err, "")
+            # GRM-02: --plaintext prints the mandatory at-rest warning on stderr (and nothing else)
+            self.assertTrue(err.startswith("oss: WARNING: capture stores UNENCRYPTED"), err)
+            self.assertEqual(err.count("\n"), 1, err)
             self.assertIn("oss capture (claude, scope=personal, summaries)", out)
             self.assertIn("history.turn: 1 (1 new)", out)
             self.assertTrue((out_dir / "summary.json").is_file())
