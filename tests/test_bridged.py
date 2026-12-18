@@ -1127,6 +1127,20 @@ class AdapterTests(unittest.TestCase):
             p.wait()
         self.assertEqual(line, "OSS message m0000130: [ab:m0000130 from lead] ⏎ line one ⏎ line two\n")
 
+    def test_once_mode_prints_one_message_exits_and_leaves_the_rest(self):
+        import subprocess
+        d = Path(tempfile.mkdtemp())
+        inbox = d / "bt.jsonl"
+        ch = b.ClaudeChannel(inbox)
+        ch.inject("[ab:m1 from lead]\nfirst", "m1")
+        ch.inject("[ab:m2 from lead]\nsecond", "m2")
+        srv = Path(__file__).resolve().parents[1] / "oss" / "oss_mcp.py"
+        run = lambda: subprocess.run([sys.executable, "-I", str(srv), "--once", str(inbox)],  # noqa: E731
+                                     capture_output=True, text=True, timeout=20)
+        r1, r2 = run(), run()
+        self.assertEqual((r1.returncode, r1.stdout), (0, "OSS message m1: [ab:m1 from lead] ⏎ first\n"))
+        self.assertEqual((r2.returncode, r2.stdout), (0, "OSS message m2: [ab:m2 from lead] ⏎ second\n"))
+
     def test_mcp_without_channel_has_no_channel_capability(self):
         out = b_mcp_init()
         self.assertNotIn("experimental", out["result"]["capabilities"])

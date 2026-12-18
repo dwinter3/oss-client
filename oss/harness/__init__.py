@@ -50,5 +50,5 @@ def version_of(binary, args=("--version",)):
 
 
 def registry():
-    from . import agy, claude, codex, grok, opencode
-    return {m.NAME: m for m in (claude, opencode, agy, codex, grok)}
+    from . import agy, claude, codex, grok, kimi, opencode
+    return {m.NAME: m for m in (claude, opencode, agy, codex, grok, kimi)}

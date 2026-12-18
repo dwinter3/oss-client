@@ -71,6 +71,8 @@ def shim_main(argv=None):
     from . import oss_mcp   # imported after the environment is set: it reads AB_CHANNEL_INBOX at import
     if argv == ["--monitor"]:
         argv = ["--monitor", ad["inbox"]]
+    if argv == ["--once"]:
+        argv = ["--once", ad["inbox"]]
     return oss_mcp.main(argv)
 
 
@@ -90,6 +92,8 @@ def hook_shim(argv):
         return 0
     os.environ.update(env)
     from . import oss_mcp
+    if argv == ["--once"]:
+        argv = ["--once", ad["inbox"]]
     return oss_mcp.main(argv)
 
 

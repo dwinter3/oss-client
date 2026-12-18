@@ -10,7 +10,7 @@ from test_bridged import FakeAdapter  # noqa: E402
 from test_reload import FakeApi  # noqa: E402
 
 FAKE = {"claude": "2.1.351 (Claude Code)", "opencode": "2.5.1", "codex": "codex-cli 0.178.0",
-        "grok": "grok 1.0.112", "agy": "agy 1.5.32"}
+        "grok": "grok 1.0.112", "agy": "agy 1.5.32", "kimi": "2.10.1"}
 
 
 class Env(unittest.TestCase):
@@ -145,6 +145,21 @@ class JoinLeaveTests(Env):
         self.assertEqual(p.read_text(), '[mcp_servers.oss]\ncommand = "someone-else"\n')
         self.assertFalse((self.root / "agents.d" / "t-cx.json").exists())   # rolled back, nothing half-wired
         self.assertNotIn("t-cx", self.d.names.values())
+
+    def test_kimi_project_mcp_json(self):
+        ws = self.root / "kws"
+        p = ws / ".kimi-code" / "mcp.json"
+        p.parent.mkdir(parents=True)
+        p.write_text(json.dumps({"mcpServers": {"other": {"command": "o"}}}))
+        rc, out, err = self.join("kimi", "t-kimi", "--workspace", str(ws))
+        self.assertEqual(rc, 0, out + err)
+        got = json.loads(p.read_text())["mcpServers"]
+        self.assertEqual(got["oss"]["env"]["OSS_AGENT"], "t-kimi")
+        self.assertIs(got["oss"]["deferred"], False)
+        self.assertEqual(got["other"], {"command": "o"})
+        self.assertIn("oss_reply", (ws / "AGENTS.md").read_text())
+        self.assertEqual(self.run_cli("leave", "--agent", "t-kimi")[0], 0)
+        self.assertEqual(json.loads(p.read_text()), {"mcpServers": {"other": {"command": "o"}}})
 
     def test_agy_json(self):
         p = self.uhome / ".gemini" / "config" / "mcp_config.json"

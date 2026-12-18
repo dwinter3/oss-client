@@ -224,7 +224,7 @@ _NOISE_RE = re.compile(r"""^(?:\*\s*\[|To\s|branch\s+'|remote:|\$\s|>\s|\+\+\+|-
                        re.X)
 _FILLER_RE = re.compile(r"^(?:all\s+done|done|ok|okay|sure|completed?|finished|noted)\b[\s.!:,;—–-]*", re.I)
 _SHORT_PREFIXES = ("bt-oss-", "bt-bridge-", "bt-", "oss-")
-_HARNESSES = ("grok", "agy", "codex", "claude", "opencode", "kiro", "gemini")
+_HARNESSES = ("grok", "agy", "codex", "claude", "opencode", "kiro", "gemini", "kimi")
 
 
 def _short_name(name, limit=16):
