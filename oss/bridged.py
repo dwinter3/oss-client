@@ -19,7 +19,7 @@ hub never rejects them.
 
 Standard library only. Credentials come from an AWS shared-credentials profile and are never logged.
 """
-import configparser, datetime, shutil, socket, threading, hashlib, hmac, json, os, re, sqlite3, subprocess, sys, time, urllib.error, urllib.parse, urllib.request  # noqa: E401
+import configparser, datetime, errno, shutil, socket, threading, hashlib, hmac, json, os, re, sqlite3, subprocess, sys, time, urllib.error, urllib.parse, urllib.request  # noqa: E401
 from pathlib import Path
 
 MAX_ATTEMPTS = 5
@@ -1907,30 +1907,52 @@ def serve_socket(daemon, path):
     os.chmod(path, 0o600)
     srv.listen(8)
 
+    gone = {"n": 0, "at": 0.0}
+
+    def client_gone(op, e):
+        """The peer hung up before it read the answer (a probe, a timed-out shim). Not an error: count it, and say so at most once a minute."""
+        gone["n"] += 1
+        now = time.time()
+        if now - gone["at"] >= 60:
+            log("socket-client-gone", op=op, error=type(e).__name__, count=gone["n"])
+            gone["n"], gone["at"] = 0, now
+
+    def answer(conn, out, op=None):
+        try:
+            conn.sendall(json.dumps(out).encode() + b"\n")
+        except OSError as e:   # BrokenPipeError, ConnectionResetError, TimeoutError
+            client_gone(op, e)
+
     def one(conn):
         with conn:
             conn.settimeout(30)
             buf = b""
-            while not buf.endswith(b"\n") and len(buf) < REQ_MAX:
-                chunk = conn.recv(4096)
-                if not chunk:
-                    break
-                buf += chunk
             try:
-                req = json.loads(buf or b"{}")
+                while not buf.endswith(b"\n") and len(buf) < REQ_MAX:
+                    chunk = conn.recv(4096)
+                    if not chunk:
+                        break
+                    buf += chunk
+            except OSError as e:
+                client_gone(None, e)
+                return
+            if not buf.strip():
+                return   # connect-and-close (liveness probe): nothing to answer, and nobody to answer to
+            op = None
+            try:
+                req = json.loads(buf)
                 if not isinstance(req, dict):
                     raise ValueError("request must be an object")
-                if req.get("op") == "reply":
+                op = req.get("op")
+                if op == "reply":
                     seq, state = daemon.accept_reply(str(req["id"]), req["message"])
-                elif req.get("op") == "send":
+                elif op == "send":
                     seq, state = daemon.send_as(req["from"], req["to"], req["message"], req.get("send_id"))
-                elif req.get("op") in PEER_OPS:
-                    out = peer_op(daemon, req)
-                    conn.sendall(json.dumps(out).encode() + b"\n")
+                elif op in PEER_OPS:
+                    answer(conn, peer_op(daemon, req), op)
                     return
-                elif req.get("op") in ADMIN_OPS:
-                    out = admin_op(daemon, req)
-                    conn.sendall(json.dumps(out).encode() + b"\n")
+                elif op in ADMIN_OPS:
+                    answer(conn, admin_op(daemon, req), op)
                     return
                 else:
                     raise ValueError("unsupported op")
@@ -1938,17 +1960,30 @@ def serve_socket(daemon, path):
             except (ValueError, KeyError, TypeError) as e:
                 out = {"ok": False, "error": str(e)}
             except Exception as e:  # noqa: BLE001
+                log("socket-op-failed", op=str(op)[:40], error=type(e).__name__)
                 out = {"ok": False, "error": type(e).__name__}
-            conn.sendall(json.dumps(out).encode() + b"\n")
+            answer(conn, out, op)
 
     def loop():
+        delay = 1.0
         while True:
             try:
                 conn, _ = srv.accept()
+                delay = 1.0
                 threading.Thread(target=one, args=(conn,), daemon=True).start()
+            except (ConnectionAbortedError, ConnectionResetError, InterruptedError):
+                continue   # the peer gave up between connect and accept (macOS ECONNABORTED): nothing to accept, nothing wrong
+            except OSError as e:
+                if srv.fileno() == -1 or e.errno in (errno.EBADF, errno.EINVAL):
+                    log("socket-listener-dead", error=type(e).__name__)   # the listening socket is gone; retrying cannot help
+                    return
+                log("socket-accept-error", error=type(e).__name__, retry_s=delay)   # e.g. EMFILE: back off instead of spinning
+                time.sleep(delay)
+                delay = min(delay * 2, 30.0)
             except Exception as e:  # noqa: BLE001
-                log("socket-accept-error", error=type(e).__name__)
-                time.sleep(1)
+                log("socket-accept-error", error=type(e).__name__, retry_s=delay)
+                time.sleep(delay)
+                delay = min(delay * 2, 30.0)
     threading.Thread(target=loop, daemon=True).start()
     return srv
 

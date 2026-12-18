@@ -770,6 +770,33 @@ class ReplyTests(DaemonBase):
                            capture_output=True, text=True, timeout=30)
         self.assertEqual(r.returncode, 0, r.stderr)
 
+    def test_probe_and_hangup_clients_leave_no_traceback(self):
+        """A client that connects and closes, or sends a request and closes before the answer, is not an error (no thread tracebacks)."""
+        import socket as sk, threading, time
+        sock = Path(tempfile.mkdtemp(dir="/tmp")) / "b.sock"
+        self.addCleanup(lambda: sock.exists() and sock.unlink())
+        b.serve_socket(self.d, sock)
+        seen = []
+        old = threading.excepthook
+        threading.excepthook = lambda a: seen.append(a.exc_type)
+        self.addCleanup(lambda: setattr(threading, "excepthook", old))
+        for _ in range(20):
+            c = sk.socket(sk.AF_UNIX, sk.SOCK_STREAM)
+            c.connect(str(sock))
+            c.close()                                  # liveness probe: nothing sent
+        for _ in range(20):
+            c = sk.socket(sk.AF_UNIX, sk.SOCK_STREAM)
+            c.connect(str(sock))
+            c.sendall(b'{"op": "status"}\n')
+            c.close()                                  # asked, then hung up before the answer
+        time.sleep(0.5)
+        self.assertEqual(seen, [])
+        c = sk.socket(sk.AF_UNIX, sk.SOCK_STREAM)      # and the daemon still serves
+        c.connect(str(sock))
+        c.sendall(b'{"op": "nope"}\n')
+        self.assertIn(b"unsupported op", c.recv(4096))
+        c.close()
+
     def test_socket_and_cli_end_to_end(self):
         import os, subprocess
         self.deliver("m0000057")
