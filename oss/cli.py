@@ -1,5 +1,5 @@
 """oss: join / leave / doctor / run / status / capture / hydrate / update. Deterministic: no model calls anywhere in this file."""
-import argparse, json, os, re, shutil, subprocess, sys, time
+import argparse, difflib, json, os, re, shutil, subprocess, sys, time
 from pathlib import Path
 
 from . import __version__, bridged, files, paths
@@ -595,6 +595,117 @@ def cmd_self_install(a):
     return installer.self_install(a)
 
 
+_CMD_ALIASES = {
+    "diagnose": "doctor",
+    "diag": "doctor",
+    "check": "doctor",
+    "health": "doctor",
+    "statuses": "status",
+    "agents": "status",
+    "list": "status",
+    "ls": "status",
+    "ps": "status",
+    "connect": "join",
+    "register": "join",
+    "add": "join",
+    "disconnect": "leave",
+    "remove": "leave",
+    "rm": "leave",
+    "uninstall": "leave",
+    "upgrade": "update",
+    "start": "run",
+    "launch": "run",
+    "exec": "run",
+}
+
+_HARNESS_ALIASES = {
+    "claude": "claude",
+    "claude code": "claude",
+    "claude-code": "claude",
+    "claudecode": "claude",
+    "opencode": "opencode",
+    "open code": "opencode",
+    "open-code": "opencode",
+    "agy": "agy",
+    "antigravity": "agy",
+    "antigravity cli": "agy",
+    "antigravity-cli": "agy",
+    "codex": "codex",
+    "codex cli": "codex",
+    "codex-cli": "codex",
+    "openai codex": "codex",
+    "grok": "grok",
+    "grok cli": "grok",
+    "grok-cli": "grok",
+    "kimi": "kimi",
+    "kimi code": "kimi",
+    "kimi-code": "kimi",
+    "kimi cli": "kimi",
+    "kimi-cli": "kimi",
+}
+
+
+def _suggest_command(word, commands):
+    low = word.strip().lower()
+    if low in commands:
+        return low
+    if low in _CMD_ALIASES and _CMD_ALIASES[low] in commands:
+        return _CMD_ALIASES[low]
+    for stem in (low.rstrip("s"), low[:-2] if low.endswith("es") else ""):
+        if stem and stem in commands:
+            return stem
+    candidates = sorted(set(commands) | {k for k, v in _CMD_ALIASES.items() if v in commands})
+    match = difflib.get_close_matches(low, candidates, n=1, cutoff=0.6)
+    if match:
+        return _CMD_ALIASES.get(match[0], match[0])
+    return None
+
+
+def _harness_type(allowed):
+    allowed = tuple(allowed)
+
+    def parse(value):
+        raw = str(value)
+        norm = " ".join(raw.strip().lower().split())
+        compact = re.sub(r"[\s_-]+", "", norm)
+        mapped = _HARNESS_ALIASES.get(norm) or _HARNESS_ALIASES.get(compact) or norm
+        if mapped in allowed:
+            return mapped
+        choices = ", ".join(allowed)
+        pool = list(allowed) + [k for k, v in _HARNESS_ALIASES.items() if v in allowed]
+        match = difflib.get_close_matches(norm, pool, n=1, cutoff=0.6)
+        hint = _HARNESS_ALIASES.get(match[0], match[0]) if match else None
+        if hint and hint in allowed:
+            raise argparse.ArgumentTypeError(
+                f"unknown harness {raw!r}. Did you mean {hint!r}? Choose from: {choices}."
+            )
+        raise argparse.ArgumentTypeError(
+            f"invalid harness {raw!r} (choose from: {choices})."
+        )
+
+    return parse
+
+
+def _option_strings(parser):
+    return sorted({opt for act in parser._actions for opt in act.option_strings})
+
+
+def _flag_error_msg(parser, bad, cmd=None, top_parser=None, sub_choices=None, raw=None):
+    base = "unrecognized arguments: " + " ".join(bad)
+    first = bad[0].split("=", 1)[0]
+    if cmd and top_parser is not None and first in _option_strings(top_parser):
+        return f"{base}. {first!r} is a top-level flag; did you mean 'oss {first}'?"
+    if not cmd and sub_choices and raw:
+        target = next((t for t in raw if t in sub_choices), None)
+        if target and first in _option_strings(sub_choices[target]):
+            return f"{base}. Put subcommand options after {target!r}; did you mean 'oss {target} {bad[0]}'?"
+    match = difflib.get_close_matches(first, _option_strings(parser), n=1, cutoff=0.6)
+    help_cmd = f"oss {cmd} --help" if cmd else "oss --help"
+    if match:
+        return f"{base}. Did you mean {match[0]!r}? Run '{help_cmd}' for options."
+    return f"{base}. Run '{help_cmd}' for options."
+
+
 def _unknown_flags(parser, tokens):
     """Return unrecognized option tokens in `tokens` before `--`."""
     known = {opt for act in parser._actions for opt in act.option_strings}
@@ -617,9 +728,38 @@ def _unknown_flags(parser, tokens):
     return bad
 
 
+def _help_topic_type(sub_choices):
+    def parse(value):
+        raw = str(value)
+        if raw in helptopics.TOPICS:
+            return raw
+        if raw in sub_choices and raw != "help":
+            return raw
+        topics = sorted(helptopics.TOPICS)
+        choices = ", ".join(repr(t) for t in topics)
+        pool = list(topics) + [c for c in sub_choices if c != "help"]
+        cand = _suggest_command(raw, pool)
+        if cand:
+            nxt = f"oss help {cand}" if cand in helptopics.TOPICS else f"oss {cand} --help"
+            raise argparse.ArgumentTypeError(
+                f"invalid choice: {raw!r} (choose from {choices}, or a command). Did you mean {cand!r}? Run '{nxt}' or 'oss --help'."
+            )
+        raise argparse.ArgumentTypeError(
+            f"invalid choice: {raw!r} (choose from {choices}, or a command). Run 'oss --help' to list commands."
+        )
+
+    return parse
+
+
 def cmd_help(a):
     if a.topic:
-        say(helptopics.TOPICS[a.topic].rstrip("\n"))
+        if a.topic in helptopics.TOPICS:
+            say(helptopics.TOPICS[a.topic].rstrip("\n"))
+            return 0
+        try:
+            main([a.topic, "--help"])
+        except SystemExit:
+            pass
         return 0
     try:
         main(["--help"])
@@ -635,10 +775,12 @@ def main(argv=None):
     p.epilog = (p.epilog + "\n\n" if p.epilog else "") + helptopics.MESSAGING_EPILOG
     sub = p.add_subparsers(dest="cmd", required=True)
     hp = sub.add_parser("help", help="help topics: `oss help messaging` says where send, reply, inbox, search and the rest live")
-    hp.add_argument("topic", nargs="?", choices=sorted(helptopics.TOPICS), help="messaging")
+    hp.add_argument("topic", nargs="?", type=_help_topic_type(sub.choices),
+                    metavar="{" + ",".join(sorted(helptopics.TOPICS)) + "}", help="messaging")
     hp.set_defaults(fn=cmd_help)
     j = sub.add_parser("join", help="register or bind an agent and wire a harness to the OSS mailbox")
-    j.add_argument("--harness", required=True, choices=sorted(registry()))
+    join_harnesses = sorted(registry())
+    j.add_argument("--harness", required=True, type=_harness_type(join_harnesses), metavar="{" + ",".join(join_harnesses) + "}")
     j.add_argument("--agent", required=True)
     j.add_argument("--session", "--conversation", dest="session", help="opencode session / codex thread / agy conversation id")
     j.add_argument("--scope", help="where the harness config goes (see each harness)")
@@ -665,12 +807,13 @@ def main(argv=None):
                     help="print one compact line per agent (name, harness, state, last_seen)")
     s.set_defaults(fn=cmd_status)
     r = sub.add_parser("run", help="launch a harness with the right flags")
-    r.add_argument("harness", choices=["claude", "opencode", "agy", "codex", "grok", "kimi"])
+    run_harnesses = ["claude", "opencode", "agy", "codex", "grok", "kimi"]
+    r.add_argument("harness", type=_harness_type(run_harnesses), metavar="{" + ",".join(run_harnesses) + "}")
     r.add_argument("--agent", required=True)
     r.add_argument("--print", action="store_true", help="print the command instead of running it")
     r.set_defaults(fn=cmd_run)
     cp = sub.add_parser("capture", help="read a harness's local history, memory and settings into redacted JSONL records")
-    cp.add_argument("--harness", required=True, choices=["claude", "codex"])
+    cp.add_argument("--harness", required=True, type=_harness_type(["claude", "codex"]), metavar="{claude,codex}")
     cp.add_argument("--out", required=True, help="directory for <scope>/<harness>/<type>/<yyyy>/<id>.json.enc objects and summary.json")
     cp.add_argument("--scope", choices=["personal", "team"], default="personal")
     cp.add_argument("--since", help="only newer than this: 7d, 12h, a date or an ISO time")
@@ -682,7 +825,7 @@ def main(argv=None):
     cp.add_argument("--user-home", help=argparse.SUPPRESS)
     cp.set_defaults(fn=cmd_capture)
     hy = sub.add_parser("hydrate", help="write captured facts and conventions into CLAUDE.md or AGENTS.md in a marked block")
-    hy.add_argument("--harness", required=True, choices=["claude", "codex"])
+    hy.add_argument("--harness", required=True, type=_harness_type(["claude", "codex"]), metavar="{claude,codex}")
     hy.add_argument("--in", dest="indir", help="directory written by `oss capture`")
     hy.add_argument("--workspace", required=True, help="directory holding the target CLAUDE.md / AGENTS.md")
     hy.add_argument("--agent", help="record the block in this agent's manifest so `oss leave` removes it")
@@ -720,6 +863,8 @@ def main(argv=None):
     si.add_argument("--wheel", required=True)
     si.set_defaults(fn=cmd_self_install)
     raw = list(sys.argv[1:] if argv is None else argv)
+    if not raw:
+        p.error("no command given. Run 'oss --help' to see commands (e.g. 'oss status', 'oss doctor', 'oss join --help').")
     if raw == ["-v"]:  # a lone -v is --version; any other unknown flag is still named in the error
         raw = ["--version"]
     cmd_idx = next((i for i, t in enumerate(raw) if not t.startswith("-")), None)
@@ -727,7 +872,13 @@ def main(argv=None):
     if not any(t in ("-h", "--help", "--version") for t in top_tokens):
         top_bad = _unknown_flags(p, top_tokens)
         if top_bad:
-            p.error("unrecognized arguments: " + " ".join(top_bad))
+            p.error(_flag_error_msg(p, top_bad, sub_choices=sub.choices, raw=raw))
+        if cmd_idx is not None and raw[cmd_idx] not in sub.choices:
+            bad_cmd = raw[cmd_idx]
+            cand = _suggest_command(bad_cmd, sub.choices)
+            if cand:
+                p.error(f"unknown command {bad_cmd!r}. Did you mean {cand!r}? Run 'oss {cand} --help' or 'oss --help'.")
+            p.error(f"unknown command {bad_cmd!r}. Run 'oss --help' to list available commands.")
         if cmd_idx is not None and raw[cmd_idx] in sub.choices and raw[cmd_idx] != "run":
             sub_tokens = raw[cmd_idx + 1:]
             before_dd = sub_tokens[:sub_tokens.index("--")] if "--" in sub_tokens else sub_tokens
@@ -735,10 +886,10 @@ def main(argv=None):
                 sp = sub.choices[raw[cmd_idx]]
                 sub_bad = _unknown_flags(sp, sub_tokens)
                 if sub_bad:
-                    sp.error("unrecognized arguments: " + " ".join(sub_bad))
+                    sp.error(_flag_error_msg(sp, sub_bad, cmd=raw[cmd_idx], top_parser=p))
     a, extra = p.parse_known_args(raw)
     if extra and a.cmd != "run":
-        sub.choices[a.cmd].error("unrecognized arguments: " + " ".join(extra))
+        sub.choices[a.cmd].error(_flag_error_msg(sub.choices[a.cmd], extra, cmd=a.cmd, top_parser=p))
     if a.cmd == "run":   # everything after the agent options goes to the harness unchanged
         a.rest = [x for i, x in enumerate(extra) if not (x == "--" and i == 0)]
     return a.fn(a) or 0
