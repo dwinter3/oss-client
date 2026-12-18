@@ -82,7 +82,7 @@ class WakeSocketTest(unittest.TestCase):
             hub.push({"t": "wake", "agent": "ag_" + "a" * 16, "id": "m1"})
             self.assertTrue(ev.wait(5))                                       # a push wakes the daemon
             ev.clear()
-            hub.conn.close()                                                  # the hub goes away
+            hub.conn.shutdown(socket.SHUT_RDWR); hub.conn.close()            # the hub goes away (shutdown: close() alone does not FIN while another thread is in recv)
             self.assertTrue(wait_for(lambda: not ws.up))                      # -> slow fallback
             self.assertTrue(ev.is_set())                                      # the loop is told to look
             self.assertTrue(wait_for(lambda: ws.up, 8))                       # reconnects by itself
