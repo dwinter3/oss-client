@@ -15,6 +15,7 @@ class FakeHub:
         self.srv = socket.socket(); self.srv.bind(("127.0.0.1", 0)); self.srv.listen(4)
         self.port = self.srv.getsockname()[1]
         self.headers, self.subs, self.conn = [], [], None
+        self.refuse = False   # answer sub with an error frame instead of an ack
         self.ready = threading.Event()
         threading.Thread(target=self._accept, daemon=True).start()
 
@@ -49,6 +50,7 @@ class FakeHub:
                 data = bytes(x ^ mask[i % 4] for i, x in enumerate(data))
                 if h[0] & 0x0F == 1:
                     self.subs.append(json.loads(data)); self.ready.set()
+                    self.push({"t": "error", "error": "agent not allowed"} if self.refuse else {"t": "subscribed"})
         except OSError:
             return
 
@@ -89,17 +91,28 @@ class WakeSocketTest(unittest.TestCase):
         finally:
             ws.stop()
 
+    def test_a_refused_subscription_never_counts_as_up(self):
+        hub = FakeHub(); hub.refuse = True
+        ws = b.WakeSocket(f"ws://127.0.0.1:{hub.port}/v1", "k", lambda: ["ag_" + "b" * 16], threading.Event())
+        ws.start()
+        try:
+            self.assertTrue(hub.ready.wait(5))
+            time.sleep(1.0)
+            self.assertFalse(ws.up, "no ack: the daemon stays on its SQS fallback")
+        finally:
+            ws.stop()
+
     def test_routine_reconnect_does_not_warn_but_a_long_outage_does(self):
         logs = []
         orig = b.log
         b.log = lambda event, **kw: logs.append((event, kw))
         try:
             ws = b.WakeSocket("ws://127.0.0.1:1/v1", "k", lambda: [], threading.Event())   # nothing listens: every attempt fails
-            ws.GRACE_S = 1.5
+            ws.GRACE_S, ws.BACKOFF_MAX_S = 1.0, 1   # attempts every ~1-2 s so the check does not depend on the backoff schedule
             ws.start()
-            time.sleep(0.9)
+            time.sleep(0.5)
             self.assertFalse([e for e, _ in logs if e == "wake-down"], "inside the grace period: silent")
-            self.assertTrue(wait_for(lambda: any(e == "wake-down" for e, _ in logs), 6), "past the grace period: WARN")
+            self.assertTrue(wait_for(lambda: any(e == "wake-down" for e, _ in logs), 20), "past the grace period: WARN")
             self.assertEqual(len([e for e, _ in logs if e == "wake-down"]), 1, "then at most once per 5 minutes")
         finally:
             b.log = orig
@@ -118,6 +131,8 @@ class WakeSocketTest(unittest.TestCase):
         self.assertEqual(again, b.HOLD_S)
         d.run_once = (lambda it=iter([["delivered"], []]): lambda wait=0: next(it))()
         self.assertEqual(d.drain()[1], None)
+        d.run_once = (lambda it=iter([["error"], []]): lambda wait=0: next(it))()
+        self.assertEqual(d.drain()[1], b.LEASE_S + 2, "an errored message is in flight until its lease expires")
 
 
 if __name__ == "__main__":
