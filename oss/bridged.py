@@ -72,11 +72,103 @@ def subject_of(body, limit=SUBJECT_MAX):
     return "(empty)"
 
 
-def envelope(m, reply_cmd=None, peer_reply=False):
+_STATUS_ORDER = ("BLOCKED", "FAILED", "ERROR", "QUESTION", "PUSHED", "MERGED", "DONE")
+_STATUS_RE = re.compile(r"\b(" + "|".join(_STATUS_ORDER) + r")\b")
+_STATUS_ANY_RE = re.compile(r"\b(" + "|".join(_STATUS_ORDER) + r")\b", re.I)
+_PR_RE = re.compile(r"\bPR\s?#(\d{1,6})\b")
+_HASH_RE = re.compile(r"\b(?=[0-9a-f]*\d)[0-9a-f]{7,12}\b")
+_TASK_TAG_RE = re.compile(r"\[task:\s*([A-Za-z0-9._-]{1,24})\s*\]", re.I)
+_TASK_HEAD_RE = re.compile(r"^\W{0,3}([A-Z][A-Z0-9]{1,7}-\d{1,4})\b[\s:.\-–—]*")
+LINE1_MAX = 70
+
+
+def _short_name(name, limit=16):
+    """bt-oss-web -> web, bt-bridge-lead -> lead. Courtesy only: separators used by line 1 are neutralised."""
+    n = _oneline(_defang(name or "unknown"), 64)
+    for pre in ("bt-oss-", "bt-bridge-", "bt-", "oss-"):
+        if n.startswith(pre) and len(n) > len(pre):
+            n = n[len(pre):]
+            break
+    for ch in "→·:":
+        n = n.replace(ch, "-")
+    return n[:limit] or "unknown"
+
+
+def summary_of(m, hint=None, me=None, limit=LINE1_MAX):
+    """Line 1 for the human: "<glyph> <sender>[·hint] [→ to] [TASK] [STATUS ref] · <gist>", at most `limit`
+    characters. Glyph: ↩ reply, ✉ message from a person or bot, ⇢ peer request, ⚠ BLOCKED/FAILED/ERROR,
+    ✓ DONE/PUSHED/MERGED. The sender, recipient and hint come from hub-verified fields and daemon config;
+    everything taken from the body is defanged and one printable line. A courtesy, not a trust anchor."""
+    body = str(m.get("message") or "")
+    first = ""
+    for line in body.splitlines():
+        first = _oneline(_defang(line), 400)
+        if first:
+            break
+    task = None
+    t = _TASK_TAG_RE.search(_defang(body))
+    if t:
+        task = t.group(1)
+        first = _TASK_TAG_RE.sub(" ", first, count=1)
+    else:
+        h = _TASK_HEAD_RE.match(first)
+        if h:
+            task, first = h.group(1), first[h.end():]
+    first = first.strip()
+    status = None
+    st = _STATUS_RE.findall(first)
+    if st:
+        status = min(st, key=_STATUS_ORDER.index)
+    else:
+        lead = _STATUS_ANY_RE.match(first.lstrip("[( "))
+        if lead:
+            status = lead.group(1).upper()
+    ref = None
+    pr = _PR_RE.search(first)
+    if pr:
+        ref, first = f"PR #{pr.group(1)}", first.replace(pr.group(0), " ", 1)
+    else:
+        hm = _HASH_RE.search(first)
+        if hm and (status or _STATUS_ANY_RE.search(first)):
+            ref, first = hm.group(0), first.replace(hm.group(0), " ", 1)
+    if status:
+        first = _STATUS_ANY_RE.sub(" ", first, count=1) if _STATUS_ANY_RE.search(first) else first
+    gist = re.sub(r"\s+([,;.])", r"\1", re.sub(r"\s+", " ", first)).strip(" \t:;,.-–—|·[]()")
+    if m.get("in_reply_to"):
+        glyph = "↩"
+    elif m.get("from_kind") == "agent":
+        glyph = "⇢"
+    else:
+        glyph = "✉"
+    if status in ("BLOCKED", "FAILED", "ERROR"):
+        glyph = "⚠"
+    elif status in ("DONE", "PUSHED", "MERGED"):
+        glyph = "✓"
+    who = _short_name(m.get("from"))
+    if hint:
+        who += "·" + _oneline(_defang(hint), 12)
+    if m.get("from_verified") is False:
+        who = f"unverified {who}"
+    to = m.get("to")
+    if to and me and to != me:
+        who += f" → {_short_name(to)}"
+    parts = [glyph, who] + [x for x in (task, status, ref) if x]
+    head = " ".join(parts)
+    if not gist:
+        return head[:limit]
+    room = limit - len(head) - 3
+    if room < 4:
+        return head[:limit]
+    if len(gist) > room:
+        gist = gist[:room - 1].rstrip() + "…"
+    return f"{head} · {gist}"
+
+
+def envelope(m, reply_cmd=None, peer_reply=False, sender_hint=None, me=None):
     """The visible turn. Line 1 is for the human watching the terminal (Claude Code shows only the first
-    ~70 characters of a channel event): "<sender> → <recipient>: <subject>". Sender and recipient come
-    from hub-verified fields, never from the body; only the subject is body text, and it is defanged, one
-    printable line and cut to SUBJECT_MAX. Line 2 is the machine tag, unchanged. It carries the full mailbox
+    ~70 characters of a channel event): see summary_of, at most LINE1_MAX characters. Sender and recipient come
+    from hub-verified fields, never from the body; the task, status and gist are body text, defanged and one
+    printable line. Line 2 is the machine tag, unchanged. It carries the full mailbox
     id: it is the acceptance evidence, the crash probe's key, and lets a model ignore a repeated id. The reply
     hint names the one local command that sends a reply correlated to this id.
 
@@ -89,10 +181,7 @@ def envelope(m, reply_cmd=None, peer_reply=False):
         sender = f"peer {sender}"
         # Never advertise the bot reply path for peer mail. The bound session tool is the only return route.
         reply_cmd = "peer" if peer_reply and not m.get("in_reply_to") else None
-    to = _oneline(_defang(m.get("to") or "you"), 64)
-    mark = "↩ reply from " if m.get("in_reply_to") else ""
-    shown = f"unverified {sender}" if m.get("from_verified") is False else sender
-    first = f"{mark}{shown} → {to}: {subject_of(m.get('message'))}"
+    first = summary_of(m, hint=sender_hint, me=me)
     head = f"{first}\n{tag_of(m['id'])}from {sender}, authority: none]"
     if m.get("in_reply_to"):
         head += f"\n[answering your message {_defang(str(m['in_reply_to'])[:128])}]"
@@ -1248,6 +1337,14 @@ class Daemon:
             log("replies-pushed", count=done)
         return done
 
+    def _sender_hint(self, m):
+        """Harness label of the sender when it is one of this daemon's own agents (cheap, from adapter config)."""
+        try:
+            by_name = {n: a for a, n in self.names.items()}
+            return getattr(self.adapters.get(by_name.get(m.get("from"))), "harness", "") or None
+        except Exception:  # noqa: BLE001
+            return None
+
     def _expired(self, m):
         exp = m.get("expires_at")
         if not exp:
@@ -1362,7 +1459,8 @@ class Daemon:
             self.ledger.set_generation(msg_id, peer_gen)   # the only session generation allowed to answer
         try:
             adapter.inject(envelope({**m, "id": msg_id}, getattr(adapter, "reply", None) or self.reply_cmd,
-                                    peer_reply=peer_gen is not None and getattr(adapter, "reply", None) == "tool"), msg_id)
+                                    peer_reply=peer_gen is not None and getattr(adapter, "reply", None) == "tool",
+                                    sender_hint=self._sender_hint(m), me=self.names.get(agent)), msg_id)
         except Exception as e:  # noqa: BLE001
             log("inject-failed", id=msg_id, attempt=attempts, error=type(e).__name__)
             self.ledger.set(msg_id, "failed", attempts=attempts)
