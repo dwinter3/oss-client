@@ -121,6 +121,16 @@ oss hydrate --harness claude|codex --workspace DIR --remove
 
 `capture` and `hydrate` never write to a harness's settings, config or credentials, and do not touch the daemon.
 
+## Releases
+
+A push to `main` runs the `ci` workflow. The job named `ci` is `python -m unittest discover -s tests`. That is the check to require: Settings → Branches → protect `main` → require the status check `ci`. Do not require the `cut` job; a release problem should not block unrelated merges.
+
+When `ci` is green, the `cut` job bumps the patch version in `pyproject.toml`, commits `release: vX.Y.Z`, tags `vX.Y.Z`, and publishes the wheel, `SHA256SUMS` and a build-provenance attestation. A tip whose subject is already `release: vX.Y.Z` is not bumped again, so the release commit cannot start another bump. Re-running the job publishes that tag if the GitHub release is missing, and does nothing when the release is already there.
+
+The owner turns the push on by allowing Actions to write contents (Settings → Actions → General → Workflow permissions → Read and write). If `main` is protected, `github-actions[bot]` has to be allowed to push the release commit. No release token is required. A push made with the default `GITHUB_TOKEN` does not start a new workflow run; the subject check still skips the bump if one does start.
+
+There is no macOS installer. The workflow has no Apple Developer certificate, so it does not build or notarize a `.pkg` or `.app`. Install from the wheel, as in Install above. `oss/marketplace/plugins/claude/bin/oss-launch` is a shell script inside that wheel. It execs `~/.oss/bin/oss-shim` and is not a signed Mac application.
+
 ## Trust model
 
 - **No secrets in harness configs.** They hold only `OSS_AGENT=NAME` style variables, the path of the local socket and the path of `~/.oss/bin/oss-shim`. No token, no key, no interpreter path.

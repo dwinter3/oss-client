@@ -7,16 +7,123 @@ on:
 permissions:
   contents: read
 jobs:
-  test:
+  # Required check: the job name `ci`. Branch protection should require this and not the cut job.
+  ci:
+    name: ci
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
       - run: uv python install 3.13
       - run: uv run --python 3.13 python -m unittest discover -s tests
+  # On a green push to main, bump the patch, tag it, and publish the wheel. A release commit
+  # (subject from `python -m oss.release_cut subject`) is never bumped again. Re-runs are idempotent.
+  # No macOS pkg or app: this repo has no Apple signing certificate. The artifact is the wheel.
+  cut:
+    name: cut
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: ci
+    concurrency:
+      group: oss-client-release-cut
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@v5
+      - name: Plan the cut
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          git fetch origin main --tags --force
+          tip=$(git rev-parse origin/main)
+          parent=$(git rev-parse "$tip^" 2>/dev/null || true)
+          git log -1 --format=%s "$tip" > /tmp/subject.txt
+          git show "$tip:pyproject.toml" > /tmp/tip.toml
+          version=$(python3 -c "import tomllib; print(tomllib.load(open('/tmp/tip.toml','rb'))['project']['version'])")
+          git tag --list 'v[0-9]*' > /tmp/tags.txt
+          gh release list --repo "$GITHUB_REPOSITORY" --limit 200 --json tagName -q '.[].tagName' > /tmp/rels.txt
+          line=$(python3 -m oss.release_cut plan --version "$version" --subject-file /tmp/subject.txt \
+            --trigger-sha "$GITHUB_SHA" --tip-sha "$tip" --tip-parent "$parent" \
+            --tags-file /tmp/tags.txt --releases-file /tmp/rels.txt)
+          echo "plan: $line"
+          action=${line%% *}
+          rest=${line#* }
+          echo "action=$action" >> "$GITHUB_OUTPUT"
+          if [ "$action" = cut ] || [ "$action" = publish ] || [ "$action" = tag-and-publish ]; then
+            echo "version=$rest" >> "$GITHUB_OUTPUT"
+          fi
+          if [ "$action" = fail ]; then
+            exit 1
+          fi
+      - name: Cut, tag and build the wheel
+        if: steps.plan.outputs.action != 'skip'
+        run: |
+          set -eu
+          action="${{ steps.plan.outputs.action }}"
+          ver="${{ steps.plan.outputs.version }}"
+          msg=$(python3 -m oss.release_cut subject "$ver")
+          git fetch origin main --tags --force
+          if [ "$action" = cut ]; then
+            python3 -m oss.release_cut apply "$ver" --pyproject pyproject.toml
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add pyproject.toml
+            git commit -m "$msg"
+            git tag -a "v$ver" -m "$msg"
+            git push origin HEAD:main
+            git push origin "v$ver"
+          elif [ "$action" = tag-and-publish ]; then
+            git checkout --detach origin/main
+            if ! git rev-parse "v$ver" >/dev/null 2>&1; then
+              git tag -a "v$ver" -m "$msg"
+              git push origin "v$ver"
+            fi
+          else
+            git checkout --detach origin/main
+          fi
+          uv python install 3.13
+          uv build --wheel
+          (cd dist && sha256sum oss_client-*.whl > SHA256SUMS)
+      - name: Attest build provenance
+        if: steps.plan.outputs.action != 'skip'
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: dist/oss_client-*.whl
+      - uses: sigstore/cosign-installer@v3
+        if: steps.plan.outputs.action != 'skip'
+      - name: Cosign keyless signature
+        if: steps.plan.outputs.action != 'skip'
+        continue-on-error: true
+        run: cosign sign-blob --yes --bundle dist/oss_client.sigstore.json dist/oss_client-*.whl
+      - name: Publish the release
+        if: steps.plan.outputs.action != 'skip'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          ver="${{ steps.plan.outputs.version }}"
+          if gh release view "v$ver" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "release v$ver already exists"
+            exit 0
+          fi
+          assets=(dist/oss_client-*.whl dist/SHA256SUMS)
+          if [ -f dist/oss_client.sigstore.json ]; then
+            assets+=(dist/oss_client.sigstore.json)
+          fi
+          gh release create "v$ver" "${assets[@]}" \
+            --repo "$GITHUB_REPOSITORY" --title "oss v$ver" \
+            --notes "Signed client release. Verify: sha256sum -c SHA256SUMS; gh attestation verify <wheel> --repo ${GITHUB_REPOSITORY}"
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: test
+    needs: ci
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -44,5 +151,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          if gh release view "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            echo "release ${GITHUB_REF_NAME} already exists"
+            exit 0
+          fi
           gh release create "${GITHUB_REF_NAME}" dist/oss_client-*.whl dist/SHA256SUMS $(ls dist/*.sigstore.json 2>/dev/null) \
             --repo "${GITHUB_REPOSITORY}" --title "oss ${GITHUB_REF_NAME}" --notes "Signed client release. Verify: sha256sum -c SHA256SUMS; gh attestation verify <wheel> --repo ${GITHUB_REPOSITORY}"
