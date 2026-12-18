@@ -757,19 +757,29 @@ class WakeSocket:
                 elif msg.get("t") == "error":
                     log("wake-sub-error", detail=str(msg.get("error"))[:80])
 
+    GRACE_S = 45                # the API drops every connection after 2 h; a reconnect inside this is routine, not an alarm
+
     def _run(self):
-        backoff = 1
+        backoff, down_since, warned = 1, None, 0.0
         while not self._stop.is_set():
             try:
                 self._connect()
                 backoff = 1
-                log("wake-up")
+                if down_since is not None:
+                    log("wake-up", down_s=round(time.monotonic() - down_since))
+                else:
+                    log("wake-up")
+                down_since, warned = None, 0.0
                 self._session()
             except Exception as e:  # noqa: BLE001
-                if self.up:
-                    log("wake-down", why=type(e).__name__)    # WARN: the slow fallback is now in charge
-                elif backoff >= 16 and backoff % 16 == 0:
-                    log("wake-down", why=type(e).__name__, still_down=True)
+                now = time.monotonic()
+                if down_since is None:
+                    down_since = now
+                # WARN (shipped to the hub, alarmed there) only once the socket has stayed down past the grace period,
+                # then at most every 5 minutes: the slow SQS fallback is what is carrying mail meanwhile.
+                if now - down_since >= self.GRACE_S and now - warned >= 300:
+                    log("wake-down", why=type(e).__name__, down_s=round(now - down_since))
+                    warned = now
             self.up = False
             self.event.set()                  # let the daemon notice and switch to its fallback
             self._close()

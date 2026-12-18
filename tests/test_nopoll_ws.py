@@ -89,6 +89,22 @@ class WakeSocketTest(unittest.TestCase):
         finally:
             ws.stop()
 
+    def test_routine_reconnect_does_not_warn_but_a_long_outage_does(self):
+        logs = []
+        orig = b.log
+        b.log = lambda event, **kw: logs.append((event, kw))
+        try:
+            ws = b.WakeSocket("ws://127.0.0.1:1/v1", "k", lambda: [], threading.Event())   # nothing listens: every attempt fails
+            ws.GRACE_S = 1.5
+            ws.start()
+            time.sleep(0.9)
+            self.assertFalse([e for e, _ in logs if e == "wake-down"], "inside the grace period: silent")
+            self.assertTrue(wait_for(lambda: any(e == "wake-down" for e, _ in logs), 6), "past the grace period: WARN")
+            self.assertEqual(len([e for e, _ in logs if e == "wake-down"]), 1, "then at most once per 5 minutes")
+        finally:
+            b.log = orig
+            ws.stop()
+
     def test_plain_ws_only_on_loopback(self):
         ws = b.WakeSocket("ws://example.com/v1", "k", lambda: [], threading.Event())
         with self.assertRaises(ValueError):
