@@ -352,12 +352,100 @@ def cmd_doctor(a):
 
 # --------------------------------------------------------------------------- status / run
 
-def cmd_status(a):
+_STATUS_NO_AGENTS_HINT = "No agents joined on this machine. Run `oss join --harness <harness> --agent <name>` to add one."
+
+
+def _iso_utc(ts):
+    if isinstance(ts, str) and ts.strip():
+        return ts.strip()
+    if isinstance(ts, (int, float)):
+        return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(ts))
+    return None
+
+
+def _status_socket(agents_raw):
+    for ad in agents_raw:
+        if ad.get("socket"):
+            return ad["socket"]
+    cfg_p = os.environ.get("OSS_DAEMON_CONFIG") or paths.global_config().get("daemon_config")
+    if cfg_p:
+        cfg = paths.read_json(Path(os.path.expanduser(cfg_p)))
+        if isinstance(cfg, dict):
+            return socket_of(cfg)
+    return None
+
+
+def _status_snapshot(now=None):
     root = paths.home() / "agents"
+    agents_raw = []
     for p in sorted(root.iterdir()) if root.is_dir() else []:
         ad = paths.read_json(p / "agent.json")
-        if ad:
-            say(f"{ad['name']}\t{ad['harness']}\t{ad['scope']}\t{ad['workspace']}")
+        if isinstance(ad, dict) and ad.get("name"):
+            agents_raw.append(ad)
+    sock = _status_socket(agents_raw)
+    daemon_running, daemon_version = False, None
+    loaded, up, seen_map = set(), set(), {}
+    if sock:
+        try:
+            st = ask(sock, {"op": "status"}, timeout=2)
+            if isinstance(st, dict) and st.get("ok"):
+                daemon_running = True
+                daemon_version = st.get("pkg") or __version__
+                loaded = set(st.get("agents") or [])
+                up = set(st.get("up") or [])
+                if isinstance(st.get("last_seen"), dict):
+                    seen_map = st["last_seen"]
+        except (OSError, ValueError):
+            pass
+    now_iso = _iso_utc(time.time() if now is None else now)
+    agents = []
+    for ad in agents_raw:
+        name = str(ad["name"])
+        harness = str(ad.get("harness") or "unknown")
+        if not daemon_running:
+            state = "offline"
+        elif name in up:
+            state = "online"
+        elif name in loaded:
+            state = "offline"
+        else:
+            state = "unloaded"
+        last_seen = _iso_utc(seen_map.get(name)) or _iso_utc(ad.get("last_seen"))
+        if last_seen is None and state == "online":
+            last_seen = now_iso
+        if last_seen is None and ad.get("inbox"):
+            try:
+                last_seen = _iso_utc(os.path.getmtime(ad["inbox"]))
+            except OSError:
+                pass
+        agents.append({"name": name, "harness": harness, "state": state, "last_seen": last_seen})
+    payload = {
+        "version": __version__,
+        "daemon": {"running": daemon_running, "version": daemon_version},
+        "agents": agents,
+    }
+    if not agents:
+        payload["hint"] = _STATUS_NO_AGENTS_HINT
+    return payload, agents_raw
+
+
+def cmd_status(a):
+    payload, agents_raw = _status_snapshot()
+    if getattr(a, "json", False):
+        say(json.dumps(payload, indent=2))
+        return 0
+    if getattr(a, "compact", False):
+        if not payload["agents"]:
+            say("no agents joined (run `oss join --harness <harness> --agent <name>`)")
+            return 0
+        for ag in payload["agents"]:
+            say(f"{ag['name']}\t{ag['harness']}\t{ag['state']}\t{ag['last_seen'] or '-'}")
+        return 0
+    if not agents_raw:
+        say("no agents joined (run `oss join --harness <harness> --agent <name>`)")
+        return 0
+    for ad in agents_raw:
+        say(f"{ad['name']}\t{ad['harness']}\t{ad['scope']}\t{ad['workspace']}")
     return 0
 
 
@@ -537,7 +625,12 @@ def main(argv=None):
     d.add_argument("--agent")
     d.add_argument("--json", action="store_true")
     d.set_defaults(fn=cmd_doctor)
-    s = sub.add_parser("status", help="list agents joined on this machine")
+    s = sub.add_parser("status", help="list agents joined on this machine (supports --json and --compact)")
+    sg = s.add_mutually_exclusive_group()
+    sg.add_argument("--json", action="store_true",
+                    help="emit machine-readable JSON (keys: version, daemon {running, version}, agents [{name, harness, state, last_seen}], hint when empty)")
+    sg.add_argument("--compact", action="store_true",
+                    help="print one compact line per agent (name, harness, state, last_seen)")
     s.set_defaults(fn=cmd_status)
     r = sub.add_parser("run", help="launch a harness with the right flags")
     r.add_argument("harness", choices=["claude", "opencode", "agy", "codex", "grok", "kimi"])
