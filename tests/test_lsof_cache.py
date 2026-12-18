@@ -220,7 +220,13 @@ class LsofCacheTests(unittest.TestCase):
 
             cache = b.LsofCache(ttl=30.0, timeout=0.35, max_concurrent=2, wait_timeout=0.15)
             conv = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"
-            agent = _make_agy(home, conv, 7777, 61900, subprocess.run, cache, lsof=str(hung_lsof))
+
+            def run_real_lsof(cmd, **kw):
+                if cmd[0] == str(hung_lsof):
+                    return subprocess.run(cmd, **kw)
+                return _R("")
+
+            agent = _make_agy(home, conv, 7777, 61900, run_real_lsof, cache, lsof=str(hung_lsof))
 
             # Minimal Daemon wired to serve_socket with this agent
             api = tb.FakeApi()
@@ -386,6 +392,109 @@ class LsofCacheTests(unittest.TestCase):
         for _ in range(acquired):
             cache._sem.release()
         self.assertEqual(acquired, cap, f"semaphore permit leak: only {acquired}/{cap} available")
+
+    def test_stale_value_expires_after_max_stale_when_lsof_keeps_failing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            clock = _FakeClock(start=1000.0)
+            cache = b.LsofCache(ttl=30.0, timeout=1.0, max_concurrent=4, error_ttl=5.0,
+                                max_stale=60.0, now=clock.now)
+            conv = "22222222-3333-4444-5555-666666666666"
+            mode = {"fail": False}
+
+            def run(cmd, **kw):
+                if cmd[0] == "/usr/sbin/lsof":
+                    if mode["fail"]:
+                        raise subprocess.TimeoutExpired(cmd, kw.get("timeout", 1.0))
+                    return _R("4242\n", 0)
+                return _R("")
+
+            agent = _make_agy(home, conv, 4242, 61022, run, cache)
+            stderr = io.StringIO()
+            with contextlib.redirect_stderr(stderr):
+                # t=0: fresh online read
+                self.assertTrue(agent.available())
+
+                # Start failing lsof: stale value stays valid up to max_stale (60s)
+                mode["fail"] = True
+                clock.advance(31.0)  # age 31s <= 60s
+                self.assertTrue(agent.available())
+                clock.advance(20.0)  # age 51s <= 60s
+                self.assertTrue(agent.available())
+
+                # Past max_stale (age 61s > 60s): stale value expires -> offline, logs lsof-stale-expired
+                clock.advance(10.0)  # age 61s > 60s
+                self.assertFalse(agent.available())
+                clock.advance(10.0)  # age 71s > 60s: stays offline while lsof keeps failing
+                self.assertFalse(agent.available())
+
+                # Once lsof recovers, agent comes back online on next refresh
+                mode["fail"] = False
+                clock.advance(6.0)
+                self.assertTrue(agent.available())
+
+            logs = [json.loads(line) for line in stderr.getvalue().splitlines() if line.strip()]
+            expired = [r for r in logs if r.get("event") == "lsof-stale-expired"]
+            self.assertEqual(len(expired), 1, logs)
+            self.assertGreater(expired[0]["age_s"], 60.0)
+            self.assertEqual(expired[0]["max_stale_s"], 60.0)
+
+    def test_cold_waiter_timeout_logs_rate_limited_with_redacted_home_path(self):
+        clock = _FakeClock(start=2000.0)
+        cache = b.LsofCache(ttl=30.0, timeout=2.0, max_concurrent=4, wait_timeout=0.05,
+                            wait_log_interval=30.0, now=clock.now)
+        home_dir = os.path.expanduser("~")
+        target_path = os.path.join(home_dir, ".gemini", "antigravity-cli", "presence", "fake-wait-test.lock")
+        entered = threading.Event()
+        release = threading.Event()
+
+        def slow_run(cmd, **kw):
+            entered.set()
+            release.wait(timeout=2.0)
+            return _R("4242\n", 0)
+
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            leader = threading.Thread(target=lambda: cache.query(slow_run, "/usr/sbin/lsof", target_path))
+            leader.start()
+            self.assertTrue(entered.wait(timeout=1.0))
+
+            # 8 concurrent cold waiters time out waiting -> all get "" and log is rate-limited to 1 line
+            waiter_out = []
+            mu = threading.Lock()
+            barrier = threading.Barrier(8)
+
+            def waiter():
+                barrier.wait()
+                r = cache.query(slow_run, "/usr/sbin/lsof", target_path)
+                with mu:
+                    waiter_out.append(r.stdout)
+
+            ws = [threading.Thread(target=waiter) for _ in range(8)]
+            for t in ws:
+                t.start()
+            for t in ws:
+                t.join(timeout=2.0)
+
+            self.assertEqual(waiter_out, [""] * 8)
+            logs1 = [json.loads(line) for line in stderr.getvalue().splitlines() if line.strip()]
+            wt1 = [r for r in logs1 if r.get("event") == "lsof-wait-timeout"]
+            self.assertEqual(len(wt1), 1, logs1)
+            self.assertTrue(wt1[0]["path"].startswith("~/"), wt1[0]["path"])
+            self.assertNotIn(home_dir, wt1[0]["path"])
+            self.assertEqual(wt1[0]["suppressed"], 0)
+
+            # After wait_log_interval elapses, next timed-out waiter logs once with suppressed count
+            clock.advance(31.0)
+            r_again = cache.query(slow_run, "/usr/sbin/lsof", target_path)
+            self.assertEqual(r_again.stdout, "")
+            release.set()
+            leader.join(timeout=2.0)
+
+        logs2 = [json.loads(line) for line in stderr.getvalue().splitlines() if line.strip()]
+        wt2 = [r for r in logs2 if r.get("event") == "lsof-wait-timeout"]
+        self.assertEqual(len(wt2), 2, logs2)
+        self.assertEqual(wt2[1]["suppressed"], 7)
 
 
 if __name__ == "__main__":

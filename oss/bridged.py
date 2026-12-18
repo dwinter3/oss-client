@@ -546,7 +546,17 @@ LSOF_TIMEOUT_S = float(os.environ.get("OSS_LSOF_TIMEOUT_S", "5"))
 LSOF_MAX_CONCURRENT = max(1, int(os.environ.get("OSS_LSOF_MAX_CONCURRENT", "4")))
 LSOF_WAIT_S = float(os.environ.get("OSS_LSOF_WAIT_S", "0.5"))
 LSOF_ERROR_TTL_S = float(os.environ.get("OSS_LSOF_ERROR_TTL_S", "5"))
+LSOF_MAX_STALE_S = float(os.environ.get("OSS_LSOF_MAX_STALE_S", str(2 * LSOF_TTL_S)))
+LSOF_WAIT_LOG_INTERVAL_S = 30.0
 LSOF_CACHE_MAX = 512
+
+
+def _redact_path(path):
+    s = str(path)
+    home = os.path.expanduser("~")
+    if home and (s == home or s.startswith(home + os.sep)):
+        return "~" + s[len(home):]
+    return s
 
 
 class _LsofResult:
@@ -562,88 +572,140 @@ class LsofCache:
 
     def __init__(self, ttl=LSOF_TTL_S, timeout=LSOF_TIMEOUT_S, max_concurrent=LSOF_MAX_CONCURRENT,
                  wait_timeout=LSOF_WAIT_S, error_ttl=LSOF_ERROR_TTL_S, max_entries=LSOF_CACHE_MAX,
-                 now=time.monotonic):
+                 max_stale=None, wait_log_interval=LSOF_WAIT_LOG_INTERVAL_S, now=time.monotonic):
         self.ttl = float(ttl)
         self.timeout = float(timeout)
         self.max_concurrent = max(1, int(max_concurrent))
         self.wait_timeout = float(wait_timeout)
         self.error_ttl = float(error_ttl)
         self.max_entries = max(1, int(max_entries))
+        self.max_stale = float(2.0 * self.ttl if max_stale is None else max_stale)
+        self.wait_log_interval = float(wait_log_interval)
         self.now = now
         self._lock = threading.Lock()
-        self._cache = OrderedDict()   # path -> (expires_at, stdout)
+        self._cache = OrderedDict()   # path -> (expires_at, fresh_at, stdout)
         self._inflight = {}           # path -> threading.Event
+        self._wait_log = {}           # path -> (last_logged_at, suppressed_count)
         self._sem = threading.BoundedSemaphore(self.max_concurrent)
 
     def clear(self):
         with self._lock:
             self._cache.clear()
+            self._wait_log.clear()
 
     def stats(self):
         with self._lock:
             return {"entries": len(self._cache), "inflight": len(self._inflight)}
 
+    def _stale_valid(self, fresh_at, at):
+        return fresh_at is not None and (at - fresh_at) <= self.max_stale
+
+    def _note_wait_timeout(self, path, at):
+        with self._lock:
+            prev = self._wait_log.get(path)
+            if prev is None or (at - prev[0]) >= self.wait_log_interval:
+                suppressed = prev[1] if prev is not None else 0
+                self._wait_log[path] = (at, 0)
+                if len(self._wait_log) > self.max_entries:
+                    self._wait_log.pop(next(iter(self._wait_log)))
+                return True, suppressed
+            self._wait_log[path] = (prev[0], prev[1] + 1)
+            return False, 0
+
     def query(self, run, lsof, path):
         path = str(path)
         t0 = self.now()
         wait_ev = None
-        stale = None
+        stale_out = None
+        stale_fresh_at = None
+        prior_fresh_at = None
+        prior_nonempty = False
         with self._lock:
             hit = self._cache.get(path)
             if hit is not None:
-                if t0 < hit[0]:
+                expires_at, fresh_at, cached_out = hit
+                if t0 < expires_at:
                     self._cache.move_to_end(path)
-                    return _LsofResult(hit[1])
-                stale = hit[1]
+                    return _LsofResult(cached_out)
+                prior_fresh_at = fresh_at
+                prior_nonempty = bool(cached_out)
+                if self._stale_valid(fresh_at, t0):
+                    stale_out, stale_fresh_at = cached_out, fresh_at
             ev = self._inflight.get(path)
             if ev is not None:
-                if stale is not None:
-                    return _LsofResult(stale)
+                if stale_out is not None:
+                    return _LsofResult(stale_out)
                 wait_ev = ev
             else:
                 ev = threading.Event()
                 self._inflight[path] = ev
 
         if wait_ev is not None:
-            wait_ev.wait(timeout=self.wait_timeout)
+            finished = wait_ev.wait(timeout=self.wait_timeout)
+            t1 = self.now()
             with self._lock:
                 hit = self._cache.get(path)
-                return _LsofResult(hit[1] if hit is not None else "")
+                if hit is not None and (t1 < hit[0] or self._stale_valid(hit[1], t1)):
+                    return _LsofResult(hit[2])
+            if not finished:
+                should_log, suppressed = self._note_wait_timeout(path, t1)
+                if should_log:
+                    log("lsof-wait-timeout", path=_redact_path(path), wait_s=self.wait_timeout, suppressed=suppressed)
+            return _LsofResult("")
 
         acquired = False
-        out = stale if stale is not None else ""
-        entry_ttl = self.error_ttl
+        out = ""
+        new_fresh_at = None
+        entry_ttl = min(self.ttl, self.error_ttl)
+        succeeded = False
         try:
             acquired = self._sem.acquire(timeout=self.wait_timeout)
             if not acquired:
-                log("lsof-saturated", path=os.path.basename(path), cap=self.max_concurrent)
-                return _LsofResult(out)
+                log("lsof-saturated", path=_redact_path(path), cap=self.max_concurrent)
+                t_sat = self.now()
+                return _LsofResult(stale_out if stale_out is not None and self._stale_valid(stale_fresh_at, t_sat) else "")
             r = run([lsof, "-t", "--", path], capture_output=True, text=True, timeout=self.timeout)
             out = r.stdout or ""
+            succeeded = True
             entry_ttl = self.ttl
         except subprocess.TimeoutExpired:
-            log("lsof-timeout", path=os.path.basename(path), timeout_s=self.timeout)
-            entry_ttl = self.ttl if stale is not None else min(self.ttl, self.error_ttl)
+            log("lsof-timeout", path=_redact_path(path), timeout_s=self.timeout)
         except Exception as e:  # noqa: BLE001
-            log("lsof-failed", path=os.path.basename(path), error=type(e).__name__)
-            entry_ttl = self.ttl if stale is not None else min(self.ttl, self.error_ttl)
+            log("lsof-failed", path=_redact_path(path), error=type(e).__name__)
         finally:
             if acquired:
                 self._sem.release()
             done = self.now()
+            expired_stale_age = None
+            if acquired:
+                if succeeded:
+                    new_fresh_at = done
+                elif stale_out is not None and self._stale_valid(stale_fresh_at, done):
+                    out = stale_out
+                    new_fresh_at = stale_fresh_at
+                    remaining_stale = max(0.0, self.max_stale - (done - stale_fresh_at))
+                    entry_ttl = min(self.ttl, self.error_ttl, remaining_stale)
+                else:
+                    out = ""
+                    new_fresh_at = None
+                    entry_ttl = min(self.ttl, self.error_ttl)
+                    if prior_fresh_at is not None and prior_nonempty:
+                        expired_stale_age = round(done - prior_fresh_at, 1)
             with self._lock:
                 if acquired:
-                    self._cache[path] = (done + entry_ttl, out)
+                    self._cache[path] = (done + entry_ttl, new_fresh_at, out)
                     self._cache.move_to_end(path)
                     while len(self._cache) > self.max_entries:
                         self._cache.popitem(last=False)
                 cur = self._inflight.pop(path, None)
                 if cur is not None:
                     cur.set()
+            if expired_stale_age is not None:
+                log("lsof-stale-expired", path=_redact_path(path), age_s=expired_stale_age, max_stale_s=self.max_stale)
         return _LsofResult(out)
 
 
-_LSOF_CACHE = LsofCache()
+_LSOF_CACHE = LsofCache(max_stale=LSOF_MAX_STALE_S)
 
 
 def envelope(m, reply_cmd=None, peer_reply=False, sender_hint=None, me=None, context=None):
