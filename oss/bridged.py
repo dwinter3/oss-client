@@ -767,9 +767,9 @@ class WakeSocket:
                 self._session()
             except Exception as e:  # noqa: BLE001
                 if self.up:
-                    log("wake-down", error=type(e).__name__)    # WARN: the slow fallback is now in charge
+                    log("wake-down", why=type(e).__name__)    # WARN: the slow fallback is now in charge
                 elif backoff >= 16 and backoff % 16 == 0:
-                    log("wake-down", error=type(e).__name__, still_down=True)
+                    log("wake-down", why=type(e).__name__, still_down=True)
             self.up = False
             self.event.set()                  # let the daemon notice and switch to its fallback
             self._close()
