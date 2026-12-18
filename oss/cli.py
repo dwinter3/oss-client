@@ -3,6 +3,7 @@ import argparse, json, os, re, shutil, subprocess, sys, time
 from pathlib import Path
 
 from . import __version__, bridged, files, paths
+from . import helptext as helptopics   # not `helptext`: main() has a loop variable of that name
 from .daemonclient import ask
 from .harness import Ctx, registry, version_of
 
@@ -601,10 +602,26 @@ def _unknown_flags(parser, tokens):
     return bad
 
 
+def cmd_help(a):
+    if a.topic:
+        say(helptopics.TOPICS[a.topic].rstrip("\n"))
+        return 0
+    try:
+        main(["--help"])
+    except SystemExit:
+        pass
+    return 0
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(prog="oss", description="OpenSubspace client installer (hosted network; the client is free to install).")
     p.add_argument("--version", action="version", version=f"oss {__version__}")
+    p.formatter_class = argparse.RawDescriptionHelpFormatter
+    p.epilog = (p.epilog + "\n\n" if p.epilog else "") + helptopics.MESSAGING_EPILOG
     sub = p.add_subparsers(dest="cmd", required=True)
+    hp = sub.add_parser("help", help="help topics: `oss help messaging` says where send, reply, inbox, search and the rest live")
+    hp.add_argument("topic", nargs="?", choices=sorted(helptopics.TOPICS), help="messaging")
+    hp.set_defaults(fn=cmd_help)
     j = sub.add_parser("join", help="register or bind an agent and wire a harness to the OSS mailbox")
     j.add_argument("--harness", required=True, choices=sorted(registry()))
     j.add_argument("--agent", required=True)

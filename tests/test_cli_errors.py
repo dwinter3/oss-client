@@ -70,7 +70,7 @@ class CliFlagErrorTests(unittest.TestCase):
                 rc, _out, err = self.invoke(*argv)
                 self.assertEqual(rc, 2)
                 self.assertIn("usage: oss [-h] [--version]", err)
-                self.assertIn("{join,leave", err)
+                self.assertRegex(err, r"\{(?:[a-z-]+,)*join,leave")   # help topics (GRM-14, GRM-18) may precede join
                 self.assertIn("--bogus", err)
                 self.assertNotIn("usage: oss status", err)
 
