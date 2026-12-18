@@ -568,6 +568,10 @@ def main(argv=None):
     u.add_argument("--rollback", action="store_true")
     u.add_argument("--pin", help="stay on this version; update becomes a no-op")
     u.add_argument("--unpin", action="store_true")
+    u.add_argument("--check", action="store_true", help="read-only: show installed, stable and latest-release versions, then exit "
+                   "(0 up to date, 1 update available, 2 could not check)")
+    u.add_argument("--dry-run", dest="dry_run", action="store_true", help="read-only: show what update would download, verify and flip "
+                   "(with downgrade warnings), and change nothing")
     u.set_defaults(fn=cmd_update)
     si = sub.add_parser("self-install", help="first install from a wheel (run via PYTHONPATH=<wheel>)")
     si.add_argument("--wheel", required=True)
