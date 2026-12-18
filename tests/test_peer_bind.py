@@ -54,7 +54,10 @@ class FakeMailbox:
                 self._commit(body)
                 raise TimeoutError("timed out after commit")
             return step
-        if body["to_agent_id"] not in self.grants.get(body["from_agent_id"], []):
+        src, dst = body["from_agent_id"], body["to_agent_id"]
+        if body.get("in_reply_to"):
+            src, dst = dst, src
+        if dst not in self.grants.get(src, []):
             return 403, {"error": "peer not granted"}
         fp = json.dumps(body, sort_keys=True)
         if body["id"] in self.rows:
@@ -160,6 +163,9 @@ class RoundTripTests(PeerBase):
 
     def test_lead_to_worker_and_back_on_the_same_thread(self):
         self.bind_all()
+        self.api.grants = {LEAD: [WORK]}
+        with self.assertRaisesRegex(ValueError, "not granted"):
+            self.d.peer_send(self.t_work, "lead", "unsolicited")
         mid, st = self.d.peer_send(self.t_lead, "worker", "Review the pinned revision")
         self.assertEqual(st, "admitted")
         self.assertEqual(self.deliver_all(), ["delivered"])
@@ -177,6 +183,60 @@ class RoundTripTests(PeerBase):
         self.assertEqual(self.lead.injected, [rid])
         self.assertIn(f"[answering your message {mid}]", self.lead.history)
         self.assertIn("Review complete: approve", self.lead.history)
+        self.assertNotIn("oss_peer_reply", self.lead.history)
+        with self.assertRaisesRegex(ValueError, "not a peer message"):
+            self.d.peer_reply(self.t_lead, rid, "another reply")
+
+    def request(self):
+        self.bind_all()
+        mid, _ = self.d.peer_send(self.t_lead, "worker", "review")
+        self.assertEqual(self.deliver_all(), ["delivered"])
+        return mid
+
+    def test_reverse_grant_alone_cannot_authorize_result(self):
+        mid = self.request()
+        self.api.grants = {WORK: [LEAD]}
+        with self.assertRaisesRegex(ValueError, "not granted"):
+            self.d.peer_reply(self.t_work, mid, "done")
+        self.assertEqual(len(self.api.calls), 1)
+
+    def test_result_rechecks_forward_grant_at_delivery(self):
+        mid = self.request()
+        self.d.peer_reply(self.t_work, mid, "done")
+        self.api.grants = {WORK: [LEAD]}
+        self.assertEqual(self.deliver_all(), ["held-peer-not-granted"])
+
+    def test_invalid_parent_cannot_receive_result(self):
+        mid = self.request()
+        rid, _ = self.d.peer_reply(self.t_work, mid, "done")
+        parent = self.api.rows[mid].copy()
+        for change in (dict(from_agent_id=OTHER), dict(agent_id=OTHER), {"from": "other"}, dict(to="other"),
+                       dict(in_reply_to="nested"), dict(expires_at="2020-01-01T00:00:00Z"), dict(expires_at=""),
+                       dict(state="dead"), dict(state="replied"), dict(from_kind="bot"), dict(id="other")):
+            with self.subTest(change=change):
+                self.api.rows[mid] = {**parent, **change}
+                self.assertEqual(self.d._peer_admit(self.api.rows[rid], LEAD)[0], "invalid-parent")
+        del self.api.rows[mid]
+        self.assertEqual(self.deliver_all(), ["held-peer-invalid-parent"])
+        self.assertFalse(self.lead.injected)
+
+    def test_pending_reply_fenced_by_rebind(self):
+        mid = self.request()
+        self.api.script = ["raise"]
+        rid, _ = self.d.peer_reply(self.t_work, mid, "done")
+        self.d.bind("worker")
+        self.d.push_peer()
+        self.assertEqual(self.ledger.peer_row(rid)["state"], "denied")
+        self.assertEqual(len(self.api.calls), 2)
+
+    def test_uncertain_result_reconciles_after_revocation_without_reposting(self):
+        mid = self.request()
+        self.api.script = ["commit-then-raise"]
+        rid, _ = self.d.peer_reply(self.t_work, mid, "done")
+        self.api.grants = {}
+        self.d.push_peer()
+        self.assertEqual(self.ledger.peer_row(rid)["state"], "admitted")
+        self.assertEqual(len(self.api.calls), 2)
 
     def test_grant_revoked_after_admission_holds_at_delivery(self):
         self.bind_all()
