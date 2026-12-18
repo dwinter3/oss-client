@@ -53,6 +53,29 @@ def ctx_from(ad, manifest=None):
 
 # --------------------------------------------------------------------------- join
 
+def ask_share_logs(a, cfg_path, cfg):
+    """OBS-02 consent: the daemon ships its redacted WARN/ERROR records only when its config says `"ship_logs": true`.
+    Asked once (the answer is written either way) and only on a terminal; a script gets the default, which is off.
+    `--share-logs yes|no` answers without a prompt. The running daemon picks the setting up at its next start."""
+    choice = getattr(a, "share_logs", None)
+    if "ship_logs" in cfg and choice is None:
+        return
+    if choice is None:
+        if not sys.stdin.isatty():
+            return
+        say("  Share redacted error logs with OpenSubspace to help fix issues? (event names, error codes, exception names; no message text, no secrets) [y/N] ")
+        choice = "yes" if input().strip().lower() in ("y", "yes") else "no"
+    on = choice == "yes"
+    try:
+        cur = json.loads(Path(cfg_path).read_text())
+        cur["ship_logs"] = on
+        files.atomic_write(Path(cfg_path), json.dumps(cur, indent=2) + "\n", 0o600)
+        cfg["ship_logs"] = on
+        say(f"  log sharing {'ON' if on else 'off'} (ship_logs in {cfg_path}); a daemon already running applies it at its next start")
+    except (OSError, ValueError) as e:
+        err(f"oss: could not record the log-sharing choice ({e}); it stays off")
+
+
 def cmd_join(a):
     name = a.agent
     if not NAME_RE.match(name or ""):
@@ -97,6 +120,7 @@ def cmd_join(a):
             say("  would write " + p)
         return 0
     say(f"oss join {name} ({a.harness}, wake={mod.WAKE})")
+    ask_share_logs(a, cfg_path, cfg)
     existed = (adir / "agent.json").is_file()   # a re-join must never destroy what already works
     prior_manifest = json.loads(json.dumps(manifest))
     prior_dropin = dropin.read_text() if dropin.is_file() else None
@@ -478,6 +502,7 @@ def main(argv=None):
     j.add_argument("--scope", help="where the harness config goes (see each harness)")
     j.add_argument("--workspace", help="project dir for project-scope config (default ~/.oss/agents/<name>/workspace)")
     j.add_argument("--daemon-config", help="the daemon's bridged.json (remembered after the first use)")
+    j.add_argument("--share-logs", choices=("yes", "no"), help="answer the log-sharing question without a prompt (default: ask on a terminal, otherwise off)")
     j.add_argument("--replace", action="store_true", help="overwrite an existing differing oss entry")
     j.add_argument("--dry-run", action="store_true")
     j.add_argument("--user-home", help=argparse.SUPPRESS)

@@ -88,3 +88,35 @@ class LogShipperTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class JoinConsentTests(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+        self.d = Path(tempfile.mkdtemp())
+        self.p = self.d / "bridged.json"
+        self.p.write_text(json.dumps({"api": "x"}))
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+        from oss import cli
+        self.cli = cli
+
+    def run_ask(self, share=None, tty=False, answer="", cfg=None):
+        a = mock.Mock(share_logs=share)
+        cfg = cfg if cfg is not None else {"api": "x"}
+        with mock.patch("sys.stdin") as stdin, mock.patch("builtins.input", return_value=answer), mock.patch("sys.stdout"), mock.patch("sys.stderr"):
+            stdin.isatty.return_value = tty
+            self.cli.ask_share_logs(a, self.p, cfg)
+        return json.loads(self.p.read_text())
+
+    def test_non_interactive_default_is_off_and_writes_nothing(self):
+        self.assertNotIn("ship_logs", self.run_ask())
+
+    def test_flag_and_prompt(self):
+        self.assertIs(self.run_ask(share="yes")["ship_logs"], True)
+        self.assertIs(self.run_ask(share="no")["ship_logs"], False)
+        self.assertIs(self.run_ask(tty=True, answer="y")["ship_logs"], True)
+        self.assertIs(self.run_ask(tty=True, answer="")["ship_logs"], False)   # default N
+
+    def test_not_asked_twice(self):
+        out = self.run_ask(tty=True, answer="y", cfg={"api": "x", "ship_logs": False})
+        self.assertNotIn("ship_logs", out)   # file untouched: the earlier answer stands
