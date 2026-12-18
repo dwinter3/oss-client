@@ -43,9 +43,128 @@ PEER_BACKOFF_MAX_S = 60
 UNCERTAIN_S = 86400   # a 403 that cannot be reconciled for a day is parked as uncertain, never denied
 
 
+_ERR_EV = re.compile(r"fail|error|crash|abort|exception|unhandled|time-?d?-?out|corrupt", re.I)
+_WARN_EV = re.compile(r"retry|denied|refus|reject|stale|held|backoff|slow|uncertain|clock-jump|no-adapter|stuck|dropped|exceeded|poison|orphan|unknown", re.I)
+_SHIP = {"s": None}   # the LogShipper, when ship_logs is on
+
+
+def level_of(event, kw):
+    if _ERR_EV.search(event) or kw.get("error"):
+        return "ERROR"
+    return "WARN" if _WARN_EV.search(event) else "INFO"
+
+
 def log(event, **kw):
+    """One JSON line on stderr: {t, level, component, event, error_code?, ...}. WARN and ERROR lines are also offered to the log shipper."""
     kw = {k: v for k, v in kw.items() if v is not None}
-    print(json.dumps({"t": round(time.time(), 3), "event": event, **kw}), file=sys.stderr, flush=True)
+    level = level_of(event, kw)
+    lv = {"level": level, "component": "bridged"}
+    if level != "INFO":
+        lv["error_code"] = ("E_" if level == "ERROR" else "W_") + re.sub(r"[^A-Z0-9]+", "_", event.upper()).strip("_")[:40]
+    rec = {"t": round(time.time(), 3), "event": event, **lv, **kw}
+    print(json.dumps(rec), file=sys.stderr, flush=True)
+    shipper = _SHIP["s"]
+    if shipper is not None and level != "INFO":
+        shipper.offer(rec)
+
+
+_SECRET_TEXT = re.compile(r"Bearer\s+[^\s,;]+|(?:AKIA|ASIA)[A-Z0-9]{16}|oss_(?:ses|ml)_[A-Za-z0-9_-]{20,}|(?:abk|abh|hubkey|botkey)[_-][A-Za-z0-9_-]{20,}|-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----", re.I)
+_SECRET_ASSIGN = re.compile(r"((?:hub[_-]?key|bot[_-]?key|api[_-]?key|token|secret|password|private[_-]?key)\s*[:=]\s*[\"']?)[^\s,;\"']+", re.I)
+_SECRET_KEY = re.compile(r"authorization|token|secret|credential|password|private[_-]?key|(?:hub|bot|api|access|session|aws)[_-]?key|^key$", re.I)
+
+
+def _scrub(value):
+    """Same patterns as the hub's log redactor (LOG-01); the hub scrubs again on ingest. Keys that name a secret are dropped, never sent."""
+    if isinstance(value, dict):
+        return {k: _scrub(v) for k, v in value.items() if not _SECRET_KEY.search(str(k)) and str(k).lower() not in ("body", "payload")}
+    if isinstance(value, (list, tuple)):
+        return [_scrub(v) for v in value]
+    if isinstance(value, str):
+        return _SECRET_ASSIGN.sub(lambda m: m.group(1) + "[redacted]", _SECRET_TEXT.sub("[redacted]", value))[:300]
+    return value
+
+
+class LogShipper:
+    """OBS-02: batch this daemon's own WARN/ERROR records to POST /v1/hub/logs (hub key), where they land in CloudWatch next to the hub's
+    logs and error triage reads them. Opt-in per config (`"ship_logs": true`), off with OSS_SHIP_LOGS=0.
+
+    Bounded and polite: identical (event, error_code) records inside one window collapse into one with `count`; at most `max_batch`
+    distinct records per flush (the hub accepts 120 a minute per key); a failed or throttled flush backs off up to 15 minutes and drops
+    the batch rather than growing; nothing here can raise into the daemon. INFO never leaves the machine. No message text is logged by
+    the daemon, and every record is scrubbed first."""
+
+    def __init__(self, api, client="oss-bridged", interval=60.0, max_batch=50, max_backoff=900.0, clock=time.time):
+        self.api, self.client, self.interval, self.max_batch, self.max_backoff, self.clock = api, client, interval, max_batch, max_backoff, clock
+        self.lock = threading.Lock()
+        self.pending, self.overflow = {}, 0
+        self.backoff_until, self.failures = 0.0, 0
+
+    def offer(self, rec):
+        try:
+            key = (rec.get("event"), rec.get("error_code"))
+            with self.lock:
+                have = self.pending.get(key)
+                if have is not None:
+                    have["count"] = have.get("count", 1) + 1
+                elif len(self.pending) < self.max_batch * 2:
+                    self.pending[key] = dict(rec)
+                else:
+                    self.overflow += 1
+        except Exception:  # noqa: BLE001 - never raise into the daemon
+            pass
+
+    def flush(self):
+        """-> number of records sent (0 when idle, backing off, or failed)."""
+        now = self.clock()
+        if now < self.backoff_until:
+            return 0
+        with self.lock:
+            batch = list(self.pending.values())[:self.max_batch]
+            for r in batch:
+                self.pending.pop((r.get("event"), r.get("error_code")), None)
+            dropped, self.overflow = self.overflow, 0
+        if not batch:
+            return 0
+        if dropped:
+            batch[-1]["dropped_before"] = dropped
+        try:
+            status, _ = self.api._req("POST", "/v1/hub/logs", {"client": self.client, "records": [_scrub(r) for r in batch]})
+        except Exception as e:  # noqa: BLE001
+            status = type(e).__name__
+        if status == 200:
+            self.failures = 0
+            return len(batch)
+        self.failures += 1
+        wait = 300.0 if status == 429 else min(self.interval * (2 ** self.failures), self.max_backoff)
+        self.backoff_until = now + wait
+        # Plain print, not log(): a shipper failure must never feed the shipper.
+        print(json.dumps({"t": round(now, 3), "level": "INFO", "component": "bridged", "event": "logship-backoff", "status": str(status), "retry_s": wait}), file=sys.stderr, flush=True)
+        return 0
+
+    def start(self):
+        def loop():
+            while True:
+                time.sleep(self.interval)
+                self.flush()
+        threading.Thread(target=loop, daemon=True, name="logship").start()
+
+
+def install_excepthooks():
+    """An uncaught exception becomes one structured ERROR line (and a shipped record) instead of a bare traceback in the log."""
+    import traceback
+    prev_thread, prev_sys = threading.excepthook, sys.excepthook
+
+    def trace(exc_type, exc, tb):
+        return "".join(traceback.format_exception(exc_type, exc, tb))[-600:]
+
+    def on_thread(args):
+        log("uncaught-exception", error=args.exc_type.__name__, thread=getattr(args.thread, "name", None), trace=trace(args.exc_type, args.exc_value, args.exc_traceback))
+        prev_thread(args)
+
+    def on_main(exc_type, exc, tb):
+        log("uncaught-exception", error=exc_type.__name__, trace=trace(exc_type, exc, tb))
+        prev_sys(exc_type, exc, tb)
+    threading.excepthook, sys.excepthook = on_thread, on_main
 
 
 def _defang(s):
@@ -2121,6 +2240,10 @@ def main(argv=None):
     creds = load_credentials(cfg.get("aws_profile", "agent-bridge-daemon"))
     key = Path(os.path.expanduser(cfg["hub_key_file"])).read_text().strip()
     api = Api(cfg["api"], key)
+    install_excepthooks()
+    if cfg.get("ship_logs") is True and os.environ.get("OSS_SHIP_LOGS") != "0":
+        _SHIP["s"] = LogShipper(api, client="oss-bridged/" + str(cfg.get("tenant", "")))
+        _SHIP["s"].start()
     # Config is keyed by agent name. Registering routes each one to this daemon and returns its agent_id,
     # which is what message rows carry. Register before sending, so new messages are stamped daemon.
     specs, dropins = load_agents(cfg_path)
