@@ -72,6 +72,8 @@ def cmd_join(a):
         spec = mod.adapter_spec(ctx)
     except ValueError as e:
         raise SystemExit(f"oss: {e}")
+    if spec.get("adapter") != a.harness:   # e.g. grok wakes through the claude adapter: say so, the notice hint reads `harness`
+        spec = {**spec, "harness": a.harness}
     sock = socket_of(cfg)
     # preflight
     exe, ver = version_of(*[mod.binary()[0]], mod.binary()[1])
