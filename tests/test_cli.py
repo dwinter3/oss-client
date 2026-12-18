@@ -132,6 +132,9 @@ class JoinLeaveTests(Env):
             t = tomllib.loads(p.read_text())
             self.assertEqual(t["mcp_servers"]["oss"]["env"]["OSS_AGENT"], f"t-{harness}")
             self.assertEqual(t["mcp_servers"]["other"], {"command": "o"})
+            spec = json.loads((self.root / "agents.d" / f"t-{harness}.json").read_text())
+            if spec["adapter"] != harness:   # a harness running behind another adapter says so, for the notice hint
+                self.assertEqual(spec["harness"], harness)
             self.assertEqual(self.run_cli("leave", "--agent", f"t-{harness}")[0], 0)
             self.assertEqual(p.read_text().strip(), before.strip())
 
