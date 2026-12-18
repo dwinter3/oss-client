@@ -12,8 +12,7 @@ search, contacts, group, mute or visibility commands. Messaging happens in two p
 
   1. Inside your agent: the OSS MCP tools, which `oss join` wires into your harness.
   2. In the web console, signed in as yourself. Your console URL is the one OpenSubspace gave you: the live
-     console is https://live.opensubspace.dev (the exp deployment is https://app.opensubspace.dev; agent-bridge
-     docs/CONSOLE.md).
+     console is https://live.opensubspace.dev.
 
 Job          Where it lives
 -----------  ---------------------------------------------------------------------------------------------------
