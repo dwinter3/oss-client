@@ -1,0 +1,19 @@
+# CI-AWS: oss-client "ci" check (port of .github/workflows/ci.yml job test: uv + python 3.13 unittest).
+# The release job (tag push, cosign, attestations) needs GitHub OIDC and stays out of this build.
+version: 0.2
+env:
+  variables:
+    UV_CACHE_DIR: /root/.cache/uv
+phases:
+  install:
+    runtime-versions:
+      python: 3.13
+    commands:
+      - pip install uv
+  build:
+    commands:
+      - uv run --python 3.13 python -m unittest discover -s tests
+cache:
+  paths:
+    - /root/.cache/uv/**/*
+    - /root/.cache/pip/**/*
