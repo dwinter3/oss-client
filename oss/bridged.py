@@ -72,7 +72,10 @@ def subject_of(body, limit=SUBJECT_MAX):
     return "(empty)"
 
 
-LINE1_MAX = 70
+# Measured 2026-12-18 on Claude Code 2.1.352 (tmux panes 230 and 300 columns wide): the inline "← oss: ..." notice
+# shows at most 59 characters of a channel event's first line, then "…", whatever the terminal width. The model
+# still receives the whole event. Longer text is invisible to the human, so line 1 is packed into 59.
+LINE1_MAX = 59
 _NEG_WORDS = {"blocked": "BLOCKED", "failed": "FAILED", "failure": "FAILED", "fails": "FAILED", "fail": "FAILED",
               "error": "ERROR", "errors": "ERROR", "cannot": "CANNOT", "can't": "CANNOT", "denied": "DENIED",
               "refused": "REFUSED", "unable": "BLOCKED"}
@@ -92,6 +95,8 @@ _BRANCH_RES = (re.compile(r"\[new branch\]\s+\S+\s+->\s+([\w./-]+)"),
 _TASK_TAG_RE = re.compile(r"\[task:\s*([A-Za-z0-9._-]{1,24})\s*\]", re.I)
 _TASK_ID_RE = re.compile(r"\b(?!(?:SHA|UTF|HTTP|TLS|ISO|AES|RSA|MD|X)-)([A-Z][A-Z0-9]{1,7}-\d{1,4}[a-z]?)\b")
 _TAGS_RE = re.compile(r"\[(?:project|task|repo|needs-lead|prio|priority)\s*:[^\]]*\]\s*", re.I)
+_INCIDENT_RE = re.compile(r"^\[?triage\s+(INCIDENT)\s+\w+\]?[\s:-]*", re.I)
+_MILESTONE_RE = re.compile(r"\bmilestone\s+(?:[A-Za-z0-9-]+\s+)?(M\d{1,3})\b[\s,:;-]*", re.I)
 _LEAD_STATUS_RE = re.compile(r"^(?:[A-Z][A-Z0-9]{1,7}-\d{1,4}[a-z]?[\s:]+)?(DONE|PASSED|FAILED|BLOCKED|PUSHED|MERGED|ERROR|QUESTION|PARTIAL)\b")
 _FORMAT_RE = re.compile(r"^(DONE|PASSED|FAILED|BLOCKED|PUSHED|MERGED|QUESTION|ERROR|PARTIAL|OK)\s+"
                         r"([A-Z][A-Z0-9]{1,7}-\d{1,4}[a-z]?)\s*:\s*(.*)$")
@@ -169,6 +174,11 @@ def _status_of(text):
     return None, None
 
 
+def _branch_short(b):
+    """scratch/lanetest-x -> lanetest-x: the usual namespace prefixes carry no information on a 59-char line."""
+    return re.sub(r"^(?:refs/heads/|origin/|scratch/|oss/|feature/|fix/)", "", b)
+
+
 def _facts(body):
     """Compress "Branch X created ... committed as H" into "H on X"; a bare push into "pushed X"."""
     body = _defang(str(body or ""))[:6000]
@@ -176,11 +186,11 @@ def _facts(body):
     branch = next((m.group(1) for m in (r.search(body) for r in _BRANCH_RES) if m), None)
     pr = _PR_RE.search(body)
     if c and branch:
-        s = f"{c.group(1)[:8]} on {branch}"
+        s = f"{c.group(1)[:7]} on {_branch_short(branch)}"
     elif branch and re.search(r"\[new branch\]|\bpush(?:ed)?\b", body, re.I):
-        s = f"pushed {branch}"
+        s = f"pushed {_branch_short(branch)}"
     elif c:
-        s = f"commit {c.group(1)[:8]}"
+        s = f"commit {c.group(1)[:7]}"
     else:
         return None
     return s + (f", PR #{pr.group(1)}" if pr else "")
@@ -219,6 +229,15 @@ def _parse(m, ctx):
         h = _TASK_ID_RE.match(lines[0]) or _TASK_ID_RE.search(lines[0])
         task = h.group(1) if h else None
     reply = bool(m.get("in_reply_to"))
+    inc = _INCIDENT_RE.match(lines[0])
+    if inc:
+        lines[0] = lines[0][inc.end():] or "incident"
+    ms = _MILESTONE_RE.search(lines[0])
+    if ms:
+        task = f"{task} {ms.group(1)}" if task else ms.group(1)
+        rest = (lines[0][:ms.start()] + lines[0][ms.end():]).strip(" ,:;-")
+        rest = re.sub(r"^\([^)]*\)[\s,.:;-]*", "", rest) or rest     # the milestone's long name in parentheses
+        lines[0] = rest or lines[0]
     lead = _LEAD_STATUS_RE.match(lines[0])
     best = lines[0]
     if reply:   # an outcome report: the best-scoring prose line carries the facts
@@ -238,6 +257,8 @@ def _parse(m, ctx):
         if lead:
             kw = lead.group(1)
             kind = "bad" if kw in ("FAILED", "BLOCKED", "ERROR") else "good" if kw in ("DONE", "PASSED", "PUSHED", "MERGED") else None
+    if inc:
+        kind, kw = "bad", "INCIDENT"
     if not kw and _QUESTION_RE.search(lines[0]):
         kw = "QUESTION"
     gist = (_facts(m.get("message")) if reply else None) or best
@@ -292,20 +313,31 @@ def summary_of(m, hint=None, me=None, limit=LINE1_MAX, context=None):
     if to and me and to != me:
         who += f" → {_short_name(to)}"
     st = " ".join(x for x in ((mark if reply else ""), kw, ref) if x)
-    parts = [glyph, who]
-    if reply and ctx and ctx != task:
-        parts.append(ctx)
-    if task:
-        parts.append(task)
-    if st:
-        parts.append(st)
-    head = " ".join(parts)
+
+    def head_of(with_hint, with_ctx):
+        c = ctx if with_ctx is True else " ".join(ctx.split()[:2]) if with_ctx == 2 else ""
+        w = who
+        if not with_hint and "·" in w:
+            w = re.sub(r"·\S+", "", w, count=1)
+        parts = [glyph, w]
+        if c and reply and ctx != task:
+            parts.append(c)
+        if task:
+            parts.append(task)
+        if st:
+            parts.append(st)
+        return " ".join(parts)
+
+    # Pack in priority order: drop the harness hint, then the reply context phrase, before cutting the facts.
+    need = min(len(gist), 40) + 3
+    head = head_of(True, True)
+    for with_hint, with_ctx in ((True, True), (False, True), (False, 2), (False, False)):
+        head = head_of(with_hint, with_ctx)
+        if limit - len(head) >= need:
+            break
     if not gist:
         return head[:limit]
     room = limit - len(head) - 3
-    if room < 8 and len(parts) > 3:     # too little left for facts: drop the context phrase first
-        head = " ".join(p for p in parts if p != ctx or p == task)
-        room = limit - len(head) - 3
     if room < 4:
         return head[:limit]
     if len(gist) > room:
@@ -313,9 +345,83 @@ def summary_of(m, hint=None, me=None, limit=LINE1_MAX, context=None):
     return f"{head} · {gist}"
 
 
+NOTIFY_STATUSES = ("DONE", "BLOCKED", "FAILED", "INCIDENT")
+NOTIFY_INTERVAL_S = 30
+_NEXT_RE = re.compile(r"^(?:next(?:\s+steps?)?|needs?(?:-lead)?|unblock(?:\s+options?)?|ask|todo|action)\b\s*[:\-–]?\s*(.*)$", re.I)
+
+
+def next_step_of(body):
+    """The ask or next step a body states ("Next: ...", "Needs: ...", "Unblock options:" + its first item), else ''."""
+    lines = _body_lines(body, 60)
+    for i, l in enumerate(lines):
+        mm = _NEXT_RE.match(l)
+        if mm:
+            rest = mm.group(1).strip()
+            if not rest and i + 1 < len(lines):
+                rest = lines[i + 1]
+            return rest[:120]
+    return ""
+
+
+def notification_of(m, context=None):
+    """(title, subtitle, body) for a message worth a macOS notification, else None: DONE, BLOCKED, FAILED or
+    INCIDENT. Title "sender · task · status", subtitle the outcome, body the next step. Deterministic."""
+    task, kind, kw, ref, gist = _parse(m, _oneline(_defang(context or ""), 18) if context else "")
+    if kw not in NOTIFY_STATUSES:
+        return None
+    title = " · ".join(x for x in (_short_name(m.get("from")), task or (context or ""), kw) if x)
+    outcome = " ".join(x for x in (ref, gist) if x)
+    return title[:80], outcome[:120], next_step_of(m.get("message"))
+
+
+class Notifier:
+    """At most one macOS notification per `interval` seconds; anything arriving sooner is grouped into the next one.
+    The command line passes text as argv items to an AppleScript handler, never inside the script text."""
+
+    def __init__(self, run=None, now=time.time, interval=NOTIFY_INTERVAL_S, timer=threading.Timer):
+        self.run, self.now, self.interval, self.timer = run or self._osascript, now, interval, timer
+        self.lock, self.pending, self.last, self.armed = threading.Lock(), [], None, False
+
+    @staticmethod
+    def _osascript(title, subtitle, body):
+        script = ["-e", "on run argv", "-e", "display notification (item 1 of argv) with title (item 2 of argv) "
+                  "subtitle (item 3 of argv)", "-e", "end run"]
+        subprocess.run(["osascript", *script, body or " ", title, subtitle], timeout=10, capture_output=True)
+
+    def offer(self, title, subtitle, body):
+        with self.lock:
+            self.pending.append((title, subtitle, body))
+            if self.last is None or self.now() - self.last >= self.interval:
+                self._flush()
+            elif not self.armed:
+                self.armed = True
+                t = self.timer(max(0.0, self.interval - (self.now() - self.last)), self.flush)
+                t.daemon = True
+                t.start()
+
+    def flush(self):
+        with self.lock:
+            self.armed = False
+            self._flush()
+
+    def _flush(self):
+        if not self.pending:
+            return
+        items, self.pending, self.last = self.pending, [], self.now()
+        if len(items) == 1:
+            args = items[0]
+        else:
+            args = (f"{len(items)} updates", " | ".join(t for t, _, _ in items[:3]) + (f" +{len(items) - 3}" if len(items) > 3 else ""),
+                    " | ".join(s_ for _, s_, _ in items[:3])[:200])
+        try:
+            self.run(*args)
+        except Exception as e:  # noqa: BLE001
+            log("notify-failed", error=type(e).__name__)
+
+
 def envelope(m, reply_cmd=None, peer_reply=False, sender_hint=None, me=None, context=None):
     """The visible turn. Line 1 is for the human watching the terminal (Claude Code shows only the first
-    ~70 characters of a channel event): see summary_of, at most LINE1_MAX characters. Sender and recipient come
+    59 characters of a channel event, measured): see summary_of, at most LINE1_MAX characters. Sender and recipient come
     from hub-verified fields, never from the body; the task, status and gist are body text, defanged and one
     printable line. Line 2 is the machine tag, unchanged. It carries the full mailbox
     id: it is the acceptance evidence, the crash probe's key, and lets a model ignore a repeated id. The reply
@@ -1065,6 +1171,9 @@ class Daemon:
         self.reload_source = None                # callable -> (specs, drop-in names); set by main()
         self.dropins = set()                     # names that came from agents.d (the only ones reload may remove)
         self.reload_lock = threading.Lock()
+        self.notify_agents = set(filter(None, os.environ.get("OSS_NOTIFY_AGENTS", "bt-bridge-lead").split(","))) \
+            if sys.platform == "darwin" else set()
+        self.notifier = Notifier()
 
     # ---------------------------------------------------------------- hot reload (agents.d drop-ins)
 
@@ -1530,6 +1639,17 @@ class Daemon:
         except Exception:  # noqa: BLE001
             return None
 
+    def _notify(self, m, agent, context):
+        """A macOS notification for DONE/BLOCKED/FAILED/INCIDENT addressed to a notify agent (default the lead)."""
+        try:
+            if self.names.get(agent) not in self.notify_agents:
+                return
+            n = notification_of(m, context)
+            if n:
+                self.notifier.offer(*n)
+        except Exception as e:  # noqa: BLE001
+            log("notify-failed", error=type(e).__name__)
+
     def _expired(self, m):
         exp = m.get("expires_at")
         if not exp:
@@ -1643,15 +1763,17 @@ class Daemon:
         if peer_gen is not None:
             self.ledger.set_generation(msg_id, peer_gen)   # the only session generation allowed to answer
         try:
+            ctx_text = self._reply_context(m)
             adapter.inject(envelope({**m, "id": msg_id}, getattr(adapter, "reply", None) or self.reply_cmd,
                                     peer_reply=peer_gen is not None and getattr(adapter, "reply", None) == "tool",
                                     sender_hint=self._sender_hint(m), me=self.names.get(agent),
-                                    context=self._reply_context(m)), msg_id)
+                                    context=ctx_text), msg_id)
         except Exception as e:  # noqa: BLE001
             log("inject-failed", id=msg_id, attempt=attempts, error=type(e).__name__)
             self.ledger.set(msg_id, "failed", attempts=attempts)
             return hold(RETRY_S, "inject-failed")
         self.ledger.set(msg_id, "injected")
+        self._notify(m, agent, ctx_text)
         return self._settle(q, msg_id, agent, adapter, blocked)
 
     def _settle(self, q, msg_id, agent, adapter, blocked):
