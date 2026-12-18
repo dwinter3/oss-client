@@ -205,9 +205,16 @@ class Hub:
         with urllib.request.urlopen(req, timeout=8) as r:
             return json.loads(r.read())
 
+    AGENTS_TTL_S = 30.0   # NO-POLL: the roster changes on presence flips, not every 2 s; the screen still redraws at REFRESH_S
+
     def agents(self):
+        have = getattr(self, "_agents", None)
+        if have is not None and time.monotonic() - have[0] < self.AGENTS_TTL_S:
+            return have[1]
         try:
-            return self._get("/v1/agents").get("agents", [])
+            rows = self._get("/v1/agents").get("agents", [])
+            self._agents = (time.monotonic(), rows)
+            return rows
         except Exception as e:  # noqa: BLE001
             self.error = type(e).__name__
             return None
