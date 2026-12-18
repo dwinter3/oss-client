@@ -20,6 +20,7 @@ hub never rejects them.
 Standard library only. Credentials come from an AWS shared-credentials profile and are never logged.
 """
 import configparser, datetime, errno, shutil, socket, threading, hashlib, hmac, json, os, re, sqlite3, subprocess, sys, time, urllib.error, urllib.parse, urllib.request  # noqa: E401
+from collections import OrderedDict
 from pathlib import Path
 
 MAX_ATTEMPTS = 5
@@ -538,6 +539,173 @@ class Notifier:
             self.run(*args)
         except Exception as e:  # noqa: BLE001
             log("notify-failed", error=type(e).__name__)
+
+
+LSOF_TTL_S = float(os.environ.get("OSS_LSOF_TTL_S", "30"))
+LSOF_TIMEOUT_S = float(os.environ.get("OSS_LSOF_TIMEOUT_S", "5"))
+LSOF_MAX_CONCURRENT = max(1, int(os.environ.get("OSS_LSOF_MAX_CONCURRENT", "4")))
+LSOF_WAIT_S = float(os.environ.get("OSS_LSOF_WAIT_S", "0.5"))
+LSOF_ERROR_TTL_S = float(os.environ.get("OSS_LSOF_ERROR_TTL_S", "5"))
+LSOF_MAX_STALE_S = float(os.environ.get("OSS_LSOF_MAX_STALE_S", str(2 * LSOF_TTL_S)))
+LSOF_WAIT_LOG_INTERVAL_S = 30.0
+LSOF_CACHE_MAX = 512
+
+
+def _redact_path(path):
+    s = str(path)
+    home = os.path.expanduser("~")
+    if home and (s == home or s.startswith(home + os.sep)):
+        return "~" + s[len(home):]
+    return s
+
+
+class _LsofResult:
+    __slots__ = ("stdout", "returncode")
+
+    def __init__(self, stdout, returncode=0):
+        self.stdout = stdout
+        self.returncode = returncode
+
+
+class LsofCache:
+    """Cached, per-path singleflight, globally concurrency-capped lsof runner (BRIDGE-LSOF-01)."""
+
+    def __init__(self, ttl=LSOF_TTL_S, timeout=LSOF_TIMEOUT_S, max_concurrent=LSOF_MAX_CONCURRENT,
+                 wait_timeout=LSOF_WAIT_S, error_ttl=LSOF_ERROR_TTL_S, max_entries=LSOF_CACHE_MAX,
+                 max_stale=None, wait_log_interval=LSOF_WAIT_LOG_INTERVAL_S, now=time.monotonic):
+        self.ttl = float(ttl)
+        self.timeout = float(timeout)
+        self.max_concurrent = max(1, int(max_concurrent))
+        self.wait_timeout = float(wait_timeout)
+        self.error_ttl = float(error_ttl)
+        self.max_entries = max(1, int(max_entries))
+        self.max_stale = float(2.0 * self.ttl if max_stale is None else max_stale)
+        self.wait_log_interval = float(wait_log_interval)
+        self.now = now
+        self._lock = threading.Lock()
+        self._cache = OrderedDict()   # path -> (expires_at, fresh_at, stdout)
+        self._inflight = {}           # path -> threading.Event
+        self._wait_log = {}           # path -> (last_logged_at, suppressed_count)
+        self._sem = threading.BoundedSemaphore(self.max_concurrent)
+
+    def clear(self):
+        with self._lock:
+            self._cache.clear()
+            self._wait_log.clear()
+
+    def stats(self):
+        with self._lock:
+            return {"entries": len(self._cache), "inflight": len(self._inflight)}
+
+    def _stale_valid(self, fresh_at, at):
+        return fresh_at is not None and (at - fresh_at) <= self.max_stale
+
+    def _note_wait_timeout(self, path, at):
+        with self._lock:
+            prev = self._wait_log.get(path)
+            if prev is None or (at - prev[0]) >= self.wait_log_interval:
+                suppressed = prev[1] if prev is not None else 0
+                self._wait_log[path] = (at, 0)
+                if len(self._wait_log) > self.max_entries:
+                    self._wait_log.pop(next(iter(self._wait_log)))
+                return True, suppressed
+            self._wait_log[path] = (prev[0], prev[1] + 1)
+            return False, 0
+
+    def query(self, run, lsof, path):
+        path = str(path)
+        t0 = self.now()
+        wait_ev = None
+        stale_out = None
+        stale_fresh_at = None
+        prior_fresh_at = None
+        prior_nonempty = False
+        with self._lock:
+            hit = self._cache.get(path)
+            if hit is not None:
+                expires_at, fresh_at, cached_out = hit
+                if t0 < expires_at:
+                    self._cache.move_to_end(path)
+                    return _LsofResult(cached_out)
+                prior_fresh_at = fresh_at
+                prior_nonempty = bool(cached_out)
+                if self._stale_valid(fresh_at, t0):
+                    stale_out, stale_fresh_at = cached_out, fresh_at
+            ev = self._inflight.get(path)
+            if ev is not None:
+                if stale_out is not None:
+                    return _LsofResult(stale_out)
+                wait_ev = ev
+            else:
+                ev = threading.Event()
+                self._inflight[path] = ev
+
+        if wait_ev is not None:
+            finished = wait_ev.wait(timeout=self.wait_timeout)
+            t1 = self.now()
+            with self._lock:
+                hit = self._cache.get(path)
+                if hit is not None and (t1 < hit[0] or self._stale_valid(hit[1], t1)):
+                    return _LsofResult(hit[2])
+            if not finished:
+                should_log, suppressed = self._note_wait_timeout(path, t1)
+                if should_log:
+                    log("lsof-wait-timeout", path=_redact_path(path), wait_s=self.wait_timeout, suppressed=suppressed)
+            return _LsofResult("")
+
+        acquired = False
+        out = ""
+        new_fresh_at = None
+        entry_ttl = min(self.ttl, self.error_ttl)
+        succeeded = False
+        try:
+            acquired = self._sem.acquire(timeout=self.wait_timeout)
+            if not acquired:
+                log("lsof-saturated", path=_redact_path(path), cap=self.max_concurrent)
+                t_sat = self.now()
+                return _LsofResult(stale_out if stale_out is not None and self._stale_valid(stale_fresh_at, t_sat) else "")
+            r = run([lsof, "-t", "--", path], capture_output=True, text=True, timeout=self.timeout)
+            out = r.stdout or ""
+            succeeded = True
+            entry_ttl = self.ttl
+        except subprocess.TimeoutExpired:
+            log("lsof-timeout", path=_redact_path(path), timeout_s=self.timeout)
+        except Exception as e:  # noqa: BLE001
+            log("lsof-failed", path=_redact_path(path), error=type(e).__name__)
+        finally:
+            if acquired:
+                self._sem.release()
+            done = self.now()
+            expired_stale_age = None
+            if acquired:
+                if succeeded:
+                    new_fresh_at = done
+                elif stale_out is not None and self._stale_valid(stale_fresh_at, done):
+                    out = stale_out
+                    new_fresh_at = stale_fresh_at
+                    remaining_stale = max(0.0, self.max_stale - (done - stale_fresh_at))
+                    entry_ttl = min(self.ttl, self.error_ttl, remaining_stale)
+                else:
+                    out = ""
+                    new_fresh_at = None
+                    entry_ttl = min(self.ttl, self.error_ttl)
+                    if prior_fresh_at is not None and prior_nonempty:
+                        expired_stale_age = round(done - prior_fresh_at, 1)
+            with self._lock:
+                if acquired:
+                    self._cache[path] = (done + entry_ttl, new_fresh_at, out)
+                    self._cache.move_to_end(path)
+                    while len(self._cache) > self.max_entries:
+                        self._cache.popitem(last=False)
+                cur = self._inflight.pop(path, None)
+                if cur is not None:
+                    cur.set()
+            if expired_stale_age is not None:
+                log("lsof-stale-expired", path=_redact_path(path), age_s=expired_stale_age, max_stale_s=self.max_stale)
+        return _LsofResult(out)
+
+
+_LSOF_CACHE = LsofCache(max_stale=LSOF_MAX_STALE_S)
 
 
 def envelope(m, reply_cmd=None, peer_reply=False, sender_hint=None, me=None, context=None):
@@ -1304,11 +1472,12 @@ class ClaudeChannel:
     name = "claude"
 
     def __init__(self, inbox, pull_inbox=None, delivery="auto", run=subprocess.run, lsof="/usr/sbin/lsof",
-                 ps="/bin/ps"):
+                 ps="/bin/ps", lsof_cache=None):
         self.inbox = Path(os.path.expanduser(inbox))
         self.pull_inbox = Path(os.path.expanduser(pull_inbox)) if pull_inbox else Path(pull_path_of(self.inbox))
         self.delivery = delivery if delivery in ("auto", "channel", "pull") else "auto"
         self.run, self.lsof, self.ps = run, lsof, ps
+        self.lsof_cache = lsof_cache if lsof_cache is not None else _LSOF_CACHE
         self.mode_reason = None
 
     def available(self):
@@ -1347,7 +1516,7 @@ class ClaudeChannel:
         return words[0]
 
     def _holders(self):
-        out = self.run([self.lsof, "-t", str(self.inbox) + ".lock"], capture_output=True, text=True, timeout=10)
+        out = self.lsof_cache.query(self.run, self.lsof, str(self.inbox) + ".lock")
         return [int(x) for x in (out.stdout or "").split() if x.isdigit() and int(x) != os.getpid()]
 
     def _no_channel_flag(self, pid):
@@ -1458,13 +1627,15 @@ class AgyAgent:
     """
     name = "agy"
 
-    def __init__(self, conversation, agy=None, home=None, lsof="/usr/sbin/lsof", ps="/bin/ps", run=subprocess.run):
+    def __init__(self, conversation, agy=None, home=None, lsof="/usr/sbin/lsof", ps="/bin/ps", run=subprocess.run,
+                 lsof_cache=None):
         self.conversation = str(conversation)
         if not re.fullmatch(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", self.conversation):
             raise ValueError(f"agy conversation must be a uuid, got {conversation!r}")
         self.home = Path(os.path.expanduser(home or "~/.gemini/antigravity-cli"))
         self.agy = os.path.expanduser(agy or "~/.local/bin/agy")
         self.lsof, self.ps, self.run = lsof, ps, run
+        self.lsof_cache = lsof_cache if lsof_cache is not None else _LSOF_CACHE
 
     def _pids(self):
         """Processes hosting the conversation: the presence-lock holder, or (agy takes that lock only once a turn
@@ -1473,7 +1644,7 @@ class AgyAgent:
         lock = self.home / "presence" / f"{self.conversation}.lock"
         try:
             if lock.exists():
-                r = self.run([self.lsof, "-t", "--", str(lock)], capture_output=True, text=True, timeout=10)
+                r = self.lsof_cache.query(self.run, self.lsof, lock)
                 pids |= {int(x) for x in (r.stdout or "").split() if x.isdigit()}
             r = self.run([self.ps, "-axo", "pid=,args="], capture_output=True, text=True, timeout=10)
         except (OSError, subprocess.SubprocessError):
