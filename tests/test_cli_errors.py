@@ -93,6 +93,29 @@ class CliFlagErrorTests(unittest.TestCase):
         self.assertIn("usage: oss status", err)
         self.assertIn("--version", err)
 
+    def test_lone_dash_v_is_version_and_other_short_flags_are_named(self):
+        rc_v, out_v, err_v = self.invoke("-v")
+        rc_ver, out_ver, _err_ver = self.invoke("--version")
+        self.assertEqual(rc_v, 0)
+        self.assertEqual(out_v, out_ver)
+        self.assertTrue(out_v.strip())
+        self.assertNotIn("required: cmd", err_v)
+        for flag in ("-V", "-vv",):
+            with self.subTest(flag=flag):
+                rc, _out, err = self.invoke(flag)
+                self.assertEqual(rc, 2)
+                self.assertIn(flag, err)
+                self.assertNotIn("required: cmd", err)
+        rc, _out, err = self.invoke("-v", "status")
+        self.assertEqual(rc, 2)
+        self.assertIn("-v", err)
+        self.assertNotIn("required: cmd", err)
+        rc, _out, err = self.invoke("status", "-v")
+        self.assertEqual(rc, 2)
+        self.assertIn("usage: oss status", err)
+        self.assertIn("-v", err)
+        self.assertNotIn("required: cmd", err)
+
     def test_run_subcommand_still_passes_extra_flags_to_cmd_run(self):
         rc, _out, err = self.invoke("run", "claude", "--agent", "definitely-not-joined-xyz", "--model", "haiku")
         # Passed argparse cleanly and reached load_agent() inside cmd_run (exit 1, not argparse exit 2)

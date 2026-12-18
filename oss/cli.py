@@ -8,6 +8,8 @@ from .daemonclient import ask
 from .harness import Ctx, registry, version_of
 
 NAME_RE = bridged.NAME_RE
+# Docs literals that match NAME_RE. Exact match after one <> or {} pair is unwrapped, not a substring.
+_PLACEHOLDER_NAMES = frozenset({"agent_name", "your-agent", "name", "example", "my-agent", "changeme"})
 MIN_VERSIONS = {"claude": (2, 1, 292), "opencode": (2, 5, 0), "codex": (0, 170, 0), "grok": (1, 0, 100), "agy": (1, 5, 0), "kimi": (2, 10, 0)}
 
 
@@ -38,6 +40,16 @@ def daemon_cfg(args):
 
 def socket_of(cfg):
     return os.path.expanduser(cfg.get("socket", "~/.grok-bridge/run/bridge.sock"))
+
+
+def reject_placeholder_name(name):
+    """Refuse a placeholder copied from the docs. A real name that only contains one of these words still passes."""
+    text = str(name or "").strip()
+    if len(text) >= 2 and ((text[0] == "<" and text[-1] == ">") or (text[0] == "{" and text[-1] == "}")):
+        text = text[1:-1].strip()
+    key = text.casefold()
+    if key in _PLACEHOLDER_NAMES:
+        raise SystemExit(f"oss: --agent {name!r} is a placeholder ({key}). Use a real name, for example lane-7.")
 
 
 def load_agent(name):
@@ -79,6 +91,7 @@ def ask_share_logs(a, cfg_path, cfg):
 
 def cmd_join(a):
     name = a.agent
+    reject_placeholder_name(name)
     if not NAME_RE.match(name or ""):
         raise SystemExit("oss: --agent must be 2-48 chars of a-z 0-9 _ - and start with a letter or digit")
     mod = registry()[a.harness]
@@ -337,6 +350,7 @@ def _doctor_agent(name, human=True):
 
 def cmd_doctor(a):
     if a.agent:
+        reject_placeholder_name(a.agent)
         if a.json:
             c = doctor_checks(a.agent)
             print(json.dumps([{"check": x, "ok": o is not False, "detail": d} for x, o, d in c]))
@@ -451,6 +465,7 @@ def cmd_status(a):
 
 
 def cmd_run(a):
+    reject_placeholder_name(a.agent)
     ad, _ = load_agent(a.agent)
     if ad["harness"] != a.harness:
         raise SystemExit(f"oss: {a.agent} is joined as {ad['harness']}, not {a.harness}")
@@ -705,6 +720,8 @@ def main(argv=None):
     si.add_argument("--wheel", required=True)
     si.set_defaults(fn=cmd_self_install)
     raw = list(sys.argv[1:] if argv is None else argv)
+    if raw == ["-v"]:  # a lone -v is --version; any other unknown flag is still named in the error
+        raw = ["--version"]
     cmd_idx = next((i for i, t in enumerate(raw) if not t.startswith("-")), None)
     top_tokens = raw[:cmd_idx] if cmd_idx is not None else raw
     if not any(t in ("-h", "--help", "--version") for t in top_tokens):
