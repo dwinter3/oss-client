@@ -403,6 +403,46 @@ class TestCli(T):
         for leak in (FAKE["aws-access-key"], FAKE["github-token"], "fix the parser", "tabs"):
             self.assertNotIn(leak, out)
 
+    def hydrate_args(self, indir, ws):
+        return ["hydrate", "--harness", "claude", "--in", str(indir), "--workspace", str(ws)]
+
+    def test_hydrate_missing_in_dir_fails_naming_the_path_and_writes_nothing(self):
+        ws = self.root / "ws"
+        ws.mkdir()
+        missing = self.root / "missing"
+        with self.assertRaises(SystemExit) as e:
+            cli.main(self.hydrate_args(missing, ws))
+        self.assertIn(str(missing), str(e.exception))
+        self.assertIn("does not exist", str(e.exception))
+        self.assertNotIn("unchanged", str(e.exception))
+        self.assertEqual(list(ws.iterdir()), [])
+
+    def test_hydrate_in_path_that_is_a_file_fails_naming_the_path(self):
+        ws, f = self.root / "ws", self.root / "afile"
+        ws.mkdir()
+        f.write_text("not a capture directory")
+        with self.assertRaises(SystemExit) as e:
+            cli.main(self.hydrate_args(f, ws))
+        self.assertIn(str(f), str(e.exception))
+        self.assertIn("not a directory", str(e.exception))
+        self.assertEqual(list(ws.iterdir()), [])
+
+    def test_hydrate_empty_in_dir_is_a_real_empty_capture_and_still_succeeds(self):
+        ws, d = self.root / "ws", self.root / "empty"
+        ws.mkdir()
+        d.mkdir()
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            rc = cli.main(self.hydrate_args(d, ws))
+        self.assertEqual(rc, 0)
+        self.assertIn("0 record(s) used", buf.getvalue())
+        self.assertEqual(list(ws.iterdir()), [])
+
+    def test_hydrate_library_raises_value_error_for_a_missing_dir(self):
+        with self.assertRaises(ValueError) as e:
+            hydrate.hydrate("claude", self.root / "nope", self.root)
+        self.assertIn(str(self.root / "nope"), str(e.exception))
+
 
 if __name__ == "__main__":
     unittest.main()

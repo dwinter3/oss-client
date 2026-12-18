@@ -80,6 +80,9 @@ def target_path(harness, workspace):
 def hydrate(harness, indir, workspace, manifest=None, include_own=False):
     if harness not in TARGET:
         raise ValueError(f"hydrate supports claude and codex in this build, not {harness!r}")
+    if not Path(indir).is_dir():   # a wrong import path must not look like "0 records, unchanged"
+        what = "is not a directory" if Path(indir).exists() else "does not exist"
+        raise ValueError(f"--in {indir}: {what}; pass the directory written by `oss capture`")
     body, stats = render(load_records(indir), harness, include_own)
     path = target_path(harness, workspace)
     changed = False
