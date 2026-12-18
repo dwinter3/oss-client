@@ -39,6 +39,15 @@ def wheel_version(wheel):
     return m.group(1)
 
 
+def _wheel_name_version(name):
+    """The version in a release asset's file name; the wheel is not downloaded in --dry-run, so no file check (main's
+    wheel_version() now also requires the file to exist)."""
+    m = re.match(r"oss_client-([0-9][^-]*)-", name)
+    if not m:
+        raise UsageError(f"oss: {name} does not look like an oss_client wheel")
+    return m.group(1)
+
+
 def sha256(path):
     h = hashlib.sha256()
     with open(path, "rb") as fh:
@@ -147,7 +156,7 @@ def _download(repo, tag, dest):
     gh = shutil.which("gh")
     if not gh:
         raise SystemExit("oss: gh is required to fetch a release; or pass --from <wheel>")
-    argv = [gh, "release", "download", *([tag] if tag else []), "--repo", repo, "--dir", str(dest),
+    argv = [gh, "release", "download", *([_norm_tag(tag)] if tag else []), "--repo", repo, "--dir", str(dest),
             "--pattern", "oss_client-*.whl", "--pattern", "SHA256SUMS"]
     r = subprocess.run(argv, capture_output=True, text=True)
     if r.returncode:
@@ -175,7 +184,185 @@ def _download(repo, tag, dest):
     return wheels[0]
 
 
+# --------------------------------------------------------------------------- update --check / --dry-run (read-only)
+# Exit codes of `oss update --check`: 0 up to date (or ahead of the latest release), 1 an update is available,
+# 2 the answer could not be determined (no gh, offline, release not found). Neither mode writes anything: no OSS_HOME
+# directory is created, nothing is downloaded, installed or flipped, and the pin is untouched.
+CHECK_UP_TO_DATE, CHECK_UPDATE_AVAILABLE, CHECK_UNKNOWN = 0, 1, 2
+
+
+class ReleaseLookupError(Exception):
+    pass
+
+
+def _norm_tag(tag):
+    """Release tags are v-prefixed; `--tag 0.1.3` means v0.1.3 (used by the real update and by the preview alike)."""
+    return f"v{tag}" if tag and re.fullmatch(r"[0-9]+(\.[0-9]+)*", tag) else tag
+
+
+def _vkey(v):
+    return tuple(int(x) for x in re.findall(r"[0-9]+", v or ""))
+
+
+def _release_info(repo, tag=None):
+    """Metadata of a GitHub release (the latest one when tag is None) via `gh release view`; nothing is downloaded.
+    Returns {"tag": "v0.1.4", "version": "0.1.4", "assets": [names]}. Raises ReleaseLookupError."""
+    gh = shutil.which("gh")
+    if not gh:
+        raise ReleaseLookupError("gh is not installed, so the release list cannot be read")
+    argv = [gh, "release", "view", *([_norm_tag(tag)] if tag else []), "--repo", repo, "--json", "tagName,assets"]
+    try:
+        r = subprocess.run(argv, capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        raise ReleaseLookupError(f"gh release view failed: {type(e).__name__}") from e
+    if r.returncode:
+        raise ReleaseLookupError(f"release {_norm_tag(tag) or '(latest)'} not found in {repo}: {r.stderr.strip()[-160:] or 'gh failed'}")
+    try:
+        d = json.loads(r.stdout)
+        return {"tag": d["tagName"], "version": d["tagName"].lstrip("v"), "assets": [a["name"] for a in d.get("assets", [])]}
+    except (ValueError, KeyError, TypeError) as e:
+        raise ReleaseLookupError("gh returned an unreadable release") from e
+
+
+def _stable_version():
+    """What the stable symlinks (bin/oss) point at right now, else state.json's current, else None. Read-only."""
+    try:
+        m = re.search(r"/versions/([^/]+)/", os.path.realpath(paths.home() / "bin" / "oss") + "/")
+        if m and (paths.home() / "bin" / "oss").is_symlink():
+            return m.group(1)
+    except OSError:
+        pass
+    return _state().get("current")
+
+
+def _compare(have, want):
+    """'same', 'newer' (want is newer than have), 'older' (want is a downgrade), or 'unknown'."""
+    if not have or not want:
+        return "unknown"
+    if have == want:
+        return "same"
+    a, b = _vkey(have), _vkey(want)
+    if not a or not b:
+        return "unknown"
+    return "newer" if b > a else "older" if b < a else "same"
+
+
+def _pin():
+    f = paths.home() / "pin"
+    return f.read_text().strip() if f.exists() else None
+
+
+def check(a):
+    st = _state()
+    stable = _stable_version()
+    pin = _pin()
+    print("oss update --check (read-only)")
+    print(f"  installed (this oss): {__version__}")
+    print(f"  stable (active symlinks): {stable or 'none (not installed with `oss self-install`)'}")
+    if st.get("previous"):
+        print(f"  previous (for --rollback): {', '.join(st['previous'])}")
+    print(f"  pinned: {pin or 'no'}")
+    try:
+        rel = _release_info(a.repo, a.tag)
+    except ReleaseLookupError as e:
+        print(f"  latest release: unknown ({e})", file=sys.stderr)
+        print("  status: could not check (exit 2)")
+        return CHECK_UNKNOWN
+    print(f"  {'release ' + rel['tag'] if a.tag else 'latest release'} ({a.repo}): {rel['tag']}")
+    rel_cmp = _compare(stable or __version__, rel["version"])
+    if rel_cmp == "newer":
+        extra = f" (pinned to {pin}: `oss update` will not apply it until `oss update --unpin`)" if pin and not a.tag else ""
+        print(f"  status: UPDATE AVAILABLE {stable or __version__} -> {rel['version']}{extra} (exit 1)")
+        return CHECK_UPDATE_AVAILABLE
+    if rel_cmp == "older":
+        print(f"  status: up to date; stable {stable or __version__} is ahead of the release {rel['version']} (exit 0)")
+        return CHECK_UP_TO_DATE
+    if rel_cmp == "same":
+        print("  status: up to date (exit 0)")
+        return CHECK_UP_TO_DATE
+    print("  status: could not compare the versions (exit 2)")
+    return CHECK_UNKNOWN
+
+
+def dry_run(a):
+    home = paths.home()
+    st = _state()
+    stable = _stable_version()
+    print("oss update --dry-run (nothing is downloaded, installed or changed)")
+    if a.rollback:
+        if not st.get("previous"):
+            print("  rollback: nothing to roll back to")
+            return 1
+        print(f"  would flip the stable symlinks {st.get('current')} -> {st['previous'][0]} and run the smoke test; "
+              f"{st.get('current')} becomes the rollback target")
+        return 0
+    pin = _pin()
+    if pin and not a.source and not a.tag:
+        print(f"  pinned to {pin}: `oss update` would do nothing (`oss update --unpin` to follow releases)")
+        return 0
+    steps = []
+    if a.source:
+        wheel = Path(a.source)
+        if not wheel.is_file():
+            print(f"oss: --from {a.source}: no such file", file=sys.stderr)
+            return 1
+        v = wheel_version(wheel)
+        steps.append(f"use the local wheel {wheel} (sha256 {sha256(wheel)}); a local wheel has no SHA256SUMS to check against")
+    else:
+        try:
+            rel = _release_info(a.repo, a.tag)
+        except ReleaseLookupError as e:
+            print(f"oss: {e}", file=sys.stderr)
+            return 1
+        v = rel["version"]
+        wheels = [n for n in rel["assets"] if re.fullmatch(r"oss_client-.+\.whl", n)]
+        if len(wheels) != 1 or "SHA256SUMS" not in rel["assets"]:
+            print(f"oss: release {rel['tag']} would be refused: needs exactly one oss_client-*.whl and a SHA256SUMS "
+                  f"(has {', '.join(rel['assets']) or 'no assets'})", file=sys.stderr)
+            return 1
+        steps.append(f"download {wheels[0]} and SHA256SUMS from {a.repo} release {rel['tag']} (nothing is downloaded now)")
+        steps.append("verify: the wheel's sha256 must equal its SHA256SUMS entry, else refuse; then `gh attestation verify "
+                     f"--repo {a.repo}` (reported, sha256 still enforced)")
+        if _wheel_name_version(wheels[0]) != v:
+            print(f"oss: release tag {rel['tag']} carries wheel {wheels[0]}; the wheel version is what would be installed", file=sys.stderr)
+            v = _wheel_name_version(wheels[0])
+    rel_cmp = _compare(stable, v)
+    if rel_cmp == "same":
+        print(f"  oss {v} is already the stable version: update would change nothing")
+        return 0
+    if rel_cmp == "older":
+        print(f"  WARNING: this is a DOWNGRADE, stable {stable} -> {v}")
+    done = (_vdir(v) / ".complete").exists()
+    uv = shutil.which("uv")
+    steps.append(f"install beside the current version in {_vdir(v) / 'venv'} with uv (Python {PY})" if not done else
+                 f"reuse the already-built {_vdir(v) / 'venv'}")
+    if not done and not uv:
+        steps[-1] += "  [uv is NOT installed: update would stop here]"
+    steps.append(f"flip the stable symlinks {home / 'bin' / 'oss'}, {home / 'bin' / 'oss-shim'} and {home / 'marketplace'} "
+                 f"({stable or 'none'} -> {v})")
+    steps.append(f"run the smoke test and `oss doctor` for {len(_agents())} agent(s); roll back to {stable or 'none'} on any regression")
+    keep = ([stable] if stable else []) + [x for x in st.get("previous", []) if x != v]
+    gone = sorted(d.name for d in (home / "versions").iterdir() if not d.name.startswith(".") and d.name not in [v, *keep[:KEEP + 1]]) \
+        if (home / "versions").is_dir() else []
+    steps.append("remove old versions: " + (", ".join(gone) if gone else "none"))
+    print(f"  {'upgrade' if rel_cmp == 'newer' else 'change'}: {stable or 'none'} -> {v}")
+    for i, s in enumerate(steps, 1):
+        print(f"  {i}. would {s}")
+    return 0
+
+
+def preview(a):
+    """Entry for --check and --dry-run: refuses to combine them with the commands that write."""
+    if a.pin or a.unpin or (a.check and a.rollback):
+        print("oss: --check and --dry-run are read-only and cannot be combined with --pin, --unpin or (--check) --rollback",
+              file=sys.stderr)
+        return 2
+    return check(a) if a.check else dry_run(a)
+
+
 def update(a):
+    if getattr(a, "check", False) or getattr(a, "dry_run", False):
+        return preview(a)
     home = paths.home()
     if a.pin:
         (home).mkdir(parents=True, exist_ok=True)
