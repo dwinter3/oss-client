@@ -39,12 +39,14 @@ PEER_MAX_TRIES = 20   # transient 403s (sender presence) before a peer message i
 PEER_OFFLINE_S = 900  # ...and only after the sender has looked offline for this long (presence lags restarts)
 PRESENCE_TICK_S = 15  # re-check harness availability this often; heartbeat at once when it changes
 RECONCILE_BACKOFF_S = 30
+WAKE_TICK_S = 5.0     # NO-POLL: local housekeeping tick while the wake socket is up (ledger/files/adapters, no network)
+DRAIN_DONE = frozenset(("delivered", "settled", "already-done", "foreign", "poison", "expired", "dead", "not-ours", "pending-pull", "missing"))
 PEER_BACKOFF_MAX_S = 60
 UNCERTAIN_S = 86400   # a 403 that cannot be reconciled for a day is parked as uncertain, never denied
 
 
 _ERR_EV = re.compile(r"fail|error|crash|abort|exception|unhandled|time-?d?-?out|corrupt", re.I)
-_WARN_EV = re.compile(r"retry|denied|refus|reject|stale|held|backoff|slow|uncertain|clock-jump|no-adapter|stuck|dropped|exceeded|poison|orphan|unknown", re.I)
+_WARN_EV = re.compile(r"retry|denied|refus|reject|stale|held|backoff|slow|uncertain|clock-jump|no-adapter|stuck|dropped|exceeded|poison|orphan|unknown|wake-down|wake-sub", re.I)
 _SHIP = {"s": None}   # the LogShipper, when ship_logs is on
 
 
@@ -611,6 +613,168 @@ def sign_v4(method, url, body, region, service, creds, headers, now=None):
     sig = hmac.new(k, sts.encode(), hashlib.sha256).hexdigest()
     h["authorization"] = f"AWS4-HMAC-SHA256 Credential={creds['key']}/{scope}, SignedHeaders={';'.join(names)}, Signature={sig}"
     return h
+
+
+# ---------------------------------------------------------------- NO-POLL wake channel (outbound WebSocket)
+
+class WakeSocket:
+    """Outbound WebSocket to the hub's wake channel (API Gateway WebSocket API, same per-agent hub key in a header).
+
+    The hub pushes a tiny {"t":"wake"} frame when mail is queued; mail itself stays on the durable DynamoDB + SQS path, so a
+    lost frame costs latency, never mail. Every (re)connect sets the wake event once (the catch-up read). While the socket is
+    down `up` is False and the daemon falls back to its slow SQS long-poll, with a WARN on each state change. Standard library
+    only: RFC 6455 client frames (masked), ping/pong, close."""
+    PING_EVERY_S = 240          # under the API's 10 minute idle timeout
+    DEAD_AFTER_S = 420          # nothing heard (not even a pong) for this long: the socket is dead
+    BACKOFF_MAX_S = 60
+
+    def __init__(self, url, key, agents, event):
+        self.url, self.key, self.agents, self.event = url, key, agents, event   # agents: callable -> list of agent ids
+        self.up = False
+        self.sock = None
+        self._sent = set()
+        self._lock = threading.Lock()
+        self._stop = threading.Event()
+
+    def start(self):
+        threading.Thread(target=self._run, daemon=True, name="wake-ws").start()
+
+    def stop(self):
+        self._stop.set()
+        self._close()
+
+    def _close(self):
+        s, self.sock = self.sock, None
+        if s is not None:
+            try:
+                s.close()
+            except OSError:
+                pass
+
+    # -- framing
+    def _send_frame(self, opcode, payload=b""):
+        n = len(payload)
+        head = bytes([0x80 | opcode])
+        if n < 126:
+            head += bytes([0x80 | n])
+        elif n < 65536:
+            head += bytes([0x80 | 126]) + n.to_bytes(2, "big")
+        else:
+            head += bytes([0x80 | 127]) + n.to_bytes(8, "big")
+        mask = os.urandom(4)
+        body = bytes(b ^ mask[i % 4] for i, b in enumerate(payload))
+        with self._lock:
+            if self.sock is None:
+                raise OSError("wake socket closed")
+            self.sock.sendall(head + mask + body)
+
+    def _read(self, n):
+        buf = b""
+        while len(buf) < n:
+            chunk = self.sock.recv(n - len(buf))
+            if not chunk:
+                raise OSError("wake socket closed by peer")
+            buf += chunk
+        return buf
+
+    def _recv_frame(self):
+        b1, b2 = self._read(2)
+        n = b2 & 0x7F
+        if n == 126:
+            n = int.from_bytes(self._read(2), "big")
+        elif n == 127:
+            n = int.from_bytes(self._read(8), "big")
+        if n > 1 << 20:
+            raise OSError("wake frame too large")
+        mask = self._read(4) if b2 & 0x80 else None
+        data = self._read(n) if n else b""
+        if mask:
+            data = bytes(b ^ mask[i % 4] for i, b in enumerate(data))
+        return b1 & 0x0F, bool(b1 & 0x80), data
+
+    # -- connection
+    def _connect(self):
+        import base64, ssl
+        u = urllib.parse.urlsplit(self.url)
+        loopback = u.scheme == "ws" and u.hostname in ("127.0.0.1", "localhost")   # tests only; never plaintext off-host
+        if (u.scheme != "wss" and not loopback) or not u.hostname:
+            raise ValueError("ws_url must be wss://")
+        raw = socket.create_connection((u.hostname, u.port or (80 if loopback else 443)), timeout=15)
+        s = raw if loopback else ssl.create_default_context().wrap_socket(raw, server_hostname=u.hostname)
+        k = base64.b64encode(os.urandom(16)).decode()
+        req = (f"GET {u.path or '/'}{'?' + u.query if u.query else ''} HTTP/1.1\r\nHost: {u.hostname}\r\nUpgrade: websocket\r\n"
+               f"Connection: Upgrade\r\nSec-WebSocket-Key: {k}\r\nSec-WebSocket-Version: 13\r\nAuthorization: Bearer {self.key}\r\n\r\n")
+        s.sendall(req.encode())
+        head = b""
+        while b"\r\n\r\n" not in head:
+            c = s.recv(4096)
+            if not c or len(head) > 16384:
+                raise OSError("wake handshake failed")
+            head += c
+        status = head.split(b"\r\n", 1)[0].decode("latin-1")
+        if " 101 " not in status + " ":
+            s.close()
+            raise OSError("wake handshake refused: " + status[:40])   # the status line never carries the key
+        self.sock = s
+
+    def subscribe(self):
+        ids = sorted(a for a in self.agents() if a)
+        if ids and set(ids) != self._sent:
+            self._send_frame(0x1, json.dumps({"op": "sub", "agents": ids}).encode())
+            self._sent = set(ids)
+
+    def _session(self):
+        self._sent = set()
+        self.sock.settimeout(30)
+        self.subscribe()
+        self.up = True
+        self.event.set()                      # the one catch-up read for this connection
+        last_heard = last_ping = time.monotonic()
+        while not self._stop.is_set():
+            try:
+                op, fin, data = self._recv_frame()
+            except socket.timeout:
+                now = time.monotonic()
+                if now - last_heard > self.DEAD_AFTER_S:
+                    raise OSError("wake socket silent")
+                if now - last_ping >= self.PING_EVERY_S:
+                    self._send_frame(0x9)
+                    last_ping = now
+                self.subscribe()              # agents.d reload adds names; sub is additive and idempotent
+                continue
+            last_heard = time.monotonic()
+            if op == 0x9:
+                self._send_frame(0xA, data)
+            elif op == 0x8:
+                raise OSError("wake socket closed by hub")
+            elif op in (0x1, 0x0):
+                try:
+                    msg = json.loads(data.decode() or "{}")
+                except ValueError:
+                    continue
+                if msg.get("t") == "wake":
+                    self.event.set()
+                elif msg.get("t") == "error":
+                    log("wake-sub-error", detail=str(msg.get("error"))[:80])
+
+    def _run(self):
+        backoff = 1
+        while not self._stop.is_set():
+            try:
+                self._connect()
+                backoff = 1
+                log("wake-up")
+                self._session()
+            except Exception as e:  # noqa: BLE001
+                if self.up:
+                    log("wake-down", why=type(e).__name__)    # WARN: the slow fallback is now in charge
+                elif backoff >= 16 and backoff % 16 == 0:
+                    log("wake-down", why=type(e).__name__, still_down=True)
+            self.up = False
+            self.event.set()                  # let the daemon notice and switch to its fallback
+            self._close()
+            self._stop.wait(backoff + (os.urandom(1)[0] / 255.0))
+            backoff = min(self.BACKOFF_MAX_S, backoff * 2)
 
 
 class Sqs:
@@ -2105,10 +2269,25 @@ class Daemon:
             log("settle-pulled-error", error=type(e).__name__)
         return out
 
+    def drain(self):
+        """Zero-wait SQS receives until the queue is empty. Returns (outcomes, seconds until a stuck message needs another look or None)."""
+        total = []
+        for _ in range(20):
+            out = self.run_once(wait=0)
+            total += out
+            if not out:
+                break
+        stuck = [o for o in total if o not in DRAIN_DONE]
+        if not stuck:
+            return total, None
+        return total, (HOLD_S if all(str(o).startswith("held") for o in stuck) else RETRY_S)
+
     def run(self, reconcile_every=RECONCILE_S):
         backoff = 1
         last_wall, last_mono = time.time(), time.monotonic()
         next_reconcile = 0.0
+        next_drain = 0.0
+        ws = getattr(self, "wake", None)   # NO-POLL: a WakeSocket, or None (then the SQS long-poll is the only path)
         while True:
             if time.monotonic() >= next_reconcile:
                 try:
@@ -2120,13 +2299,23 @@ class Daemon:
                 except Exception as e:  # noqa: BLE001
                     log("heartbeat-failed", error=type(e).__name__)
                 next_reconcile = time.monotonic() + reconcile_every
+                next_drain = 0.0   # backstop for a lost wake frame: one drain per reconcile, not a loop
             try:
-                self.run_once()
+                if ws is not None and ws.up:
+                    woke = self.wake_event.wait(timeout=WAKE_TICK_S)
+                    if woke:
+                        self.wake_event.clear()   # cleared before the drain, so a frame during it is seen next turn
+                    if woke or time.monotonic() >= next_drain:
+                        _, again = self.drain()
+                        next_drain = time.monotonic() + again if again else float("inf")
+                else:
+                    self.run_once()        # the slow fallback: only while the wake socket is down (or not configured)
                 self.push_pending()
                 if self.peer_enabled:
                     self.refresh_presence(force=False)   # a restarted sender is visible within seconds
                     self.push_peer()
-                self.release_held()
+                if self.release_held() and ws is not None:
+                    next_drain = 0.0       # a harness came back: its held messages are visible again
                 backoff = 1
             except Exception as e:  # noqa: BLE001
                 log("poll-error", error=type(e).__name__, backoff=backoff)
@@ -2135,6 +2324,7 @@ class Daemon:
             wall, mono = time.time(), time.monotonic()
             if (wall - last_wall) - (mono - last_mono) > 60:
                 log("clock-jump")   # sleep and wake: the next request opens a fresh connection anyway
+                next_drain = 0.0
             last_wall, last_mono = wall, mono
 
 
@@ -2484,7 +2674,12 @@ def main(argv=None):
         except Exception as e:  # noqa: BLE001
             log("spool-disabled", error=str(e))
             spool = None
-    log("start", agents=sorted(adapters), socket=sock, spool=spool)
+    ws_url = cfg.get("ws_url")
+    if ws_url and os.environ.get("OSS_WS") != "0":
+        d.wake_event = threading.Event()
+        d.wake = WakeSocket(ws_url, key, lambda: list(d.names), d.wake_event)
+        d.wake.start()
+    log("start", agents=sorted(adapters), socket=sock, spool=spool, wake=bool(getattr(d, "wake", None)))
     d.run()
 
 
