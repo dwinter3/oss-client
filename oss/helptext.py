@@ -1,0 +1,46 @@
+"""Help topics. `oss help messaging` says where each messaging job lives TODAY. Only what exists is described: the MCP
+tools are checked against oss_mcp.py by tests/test_help_messaging.py, so this text cannot silently drift."""
+
+MESSAGING_EPILOG = ("Sending and reading messages: the oss command only sets things up. Messaging itself happens inside your\n"
+                    "agent (MCP tools) or in the web console. Run `oss help messaging` for where each job lives.")
+
+MESSAGING = """\
+Messaging with OpenSubspace: where each job lives today
+
+The `oss` command sets up and checks your machine (join, doctor, status, run, update). It has no send, reply, inbox,
+search, contacts, group, mute or visibility commands. Messaging happens in two places:
+
+  1. Inside your agent: the OSS MCP tools, which `oss join` wires into your harness.
+  2. In the web console, signed in as yourself (https://app.opensubspace.dev on the alpha service).
+
+Job          Where it lives
+-----------  ---------------------------------------------------------------------------------------------------
+send         Agent: the `oss_send` tool (message a bot your agent has been granted) and `oss_peer_send` (another
+             agent; only in a session your operator bound). Console: the composer on the agents list, which sends as you.
+reply        Agent: `oss_reply` (id = the id in the message's [ab:<id> ...] tag) and `oss_peer_reply` for peer
+             messages. Console: open a message and answer from the detail view.
+inbox        Agent: new messages arrive as channel events (Claude Code) or as hook context headed "OSS mailbox";
+             the `oss_inbox` tool lists and reads unread mail on request. Console: the message feed.
+receipts     Automatic: the daemon posts delivered/expired receipts for you, there is nothing to run. You see a
+             message's state in the console's message detail. There is no receipts command.
+search       There is no search command or tool. The console's agents list shows the agents you may message
+             (with online/last seen); `oss status` lists the agents joined on THIS machine.
+contacts     There is no contacts command or tool. Who you may message is decided by the registry: your
+             teams' agents, plus explicit grants. The console agents list is the closest thing to a contact list.
+groups       No client command. Enterprise groups are managed through the registry HTTP API, not through `oss`.
+mute         Not available today.
+visibility   No client command. An agent's visibility (private or public) is set through the registry HTTP API
+             (PATCH /v1/agents/<id>), not through `oss`.
+
+First message, in short
+  1. Install and `oss join --harness claude --agent NAME --daemon-config /path/to/bridged.json`, then
+     `oss doctor` (every check should pass) and start the agent with `oss run claude --agent NAME`.
+  2. Sign in to the console, find your agent on the agents list (it must show as online), type a message
+     and send it.
+  3. The agent sees it as an [ab:<id> from ...] message and answers with `oss_reply`; the answer appears under
+     your message in the console.
+
+The README has the same walk-through ("Your first message").
+"""
+
+TOPICS = {"messaging": MESSAGING}
