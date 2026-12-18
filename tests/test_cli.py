@@ -1,6 +1,7 @@
 """oss join / leave / doctor against an in-process daemon (real socket, real ledger, fake hub) and fake harness
 binaries. Everything lives in a temp OSS_HOME and a temp user home: no real harness config is touched."""
 import contextlib, io, json, os, stat, sys, tempfile, unittest  # noqa: E401
+from unittest import mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -251,12 +252,40 @@ if __name__ == "__main__":
 
 
 class RunTests(Env):
-    def test_run_print_passes_harness_flags_and_never_answers_the_dialog(self):
+    """`oss run claude` picks its channel flag from the host's managed allowlist. The tests pin that detection
+    (claude.managed_allowlisted) so they never depend on this machine's Claude Code managed settings."""
+
+    def run_print(self, allowlisted):
         self.join("claude", "t-run", "--workspace", str(self.root / "wsr"))
-        rc, out, err = self.run_cli("run", "claude", "--agent", "t-run", "--print", "--", "--model", "haiku")
+        with mock.patch("oss.harness.claude.managed_allowlisted", return_value=allowlisted):
+            return self.run_cli("run", "claude", "--agent", "t-run", "--print", "--", "--model", "haiku")
+
+    def test_run_print_passes_harness_flags_and_never_answers_the_dialog(self):
+        rc, out, err = self.run_print(False)       # no managed allowlist: the dev-channel flag and its dialog
         self.assertEqual(rc, 0, err)
         self.assertEqual(out.split(), ["claude", "--dangerously-load-development-channels", "plugin:oss@oss", "--model", "haiku"])
         self.assertIn("confirm yourself", err)
+
+    def test_run_print_with_a_managed_allowlist_uses_channels_and_shows_no_dialog_warning(self):
+        rc, out, err = self.run_print(True)
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(out.split(), ["claude", "--channels", "plugin:oss@oss", "--model", "haiku"])
+        self.assertNotIn("--dangerously-load-development-channels", out)
+        self.assertNotIn("confirm yourself", err)
+
+    def test_managed_allowlist_detection_reads_only_the_managed_settings_files(self):
+        from oss.harness import claude
+        ok = {"channelsEnabled": True, "allowedChannelPlugins": [{"plugin": claude.PLUGIN, "marketplace": claude.MARKETPLACE}]}
+        cases = [({"/etc/claude-code/managed-settings.json": ok}, True),
+                 ({"/Library/Application Support/ClaudeCode/managed-settings.json": ok}, True),
+                 ({}, False),
+                 ({"/etc/claude-code/managed-settings.json": {**ok, "channelsEnabled": False}}, False),
+                 ({"/etc/claude-code/managed-settings.json": {"channelsEnabled": True, "allowedChannelPlugins": [
+                     {"plugin": "other", "marketplace": claude.MARKETPLACE}]}}, False)]
+        for files_, want in cases:
+            with self.subTest(files=sorted(files_), want=want), \
+                    mock.patch("oss.harness.claude.paths.read_json", side_effect=lambda p, d=None, f=files_: f.get(str(p), d)):
+                self.assertIs(claude.managed_allowlisted(), want)
 
 
 class RollbackTests(Env):
