@@ -7,11 +7,14 @@ commands. The subcommand list comes from the parser, not a written inventory, so
 new command with no help text does not pass.
 
 Help stdout and stderr are compared to tests/golden/cli after paths are normalised.
-Rewrite those files with:
+COLUMNS is 80 so wrapping does not follow the terminal. Exact bytes are compared
+only on the Python minor recorded in tests/golden/cli/VERSION (argparse usage
+differs on other minors). Rewrite both with:
 
     OSS_REGEN_GOLDEN=1 sh tools/test.sh -p test_cli_surface.py
 
-Where today's CLI is inconsistent, the case is a skipped test whose reason is
+Exit codes, command lists, `--json` and the path scan run on every Python.
+Where the CLI is inconsistent, the case is a skipped test whose reason is
 `GAP TEST-HELP-01: <case>`. cli.py is left unchanged (REF-CLI-01 follows).
 """
 import argparse, contextlib, gc, io, json, os, re, sys, tempfile, unittest, warnings  # noqa: E401
@@ -72,14 +75,26 @@ def names_in_bare(err):
 
 
 def names_in_top(out):
-    """Command names in the positional COMMAND section of `oss --help`, not the epilog."""
-    chunk = out.split("positional arguments:\n", 1)[1].split("\noptions:\n", 1)[0]
+    """Command names in the positional COMMAND section of `oss --help`, not the epilog.
+
+    Python 3.11 and 3.12 put a long name such as self-install on its own line when the
+    help column is narrow. Later minors put the name and the help text on one line.
+    """
+    chunk = out.split("positional arguments:\n", 1)[1]
+    for sep in ("\noptions:\n", "\noptional arguments:\n"):
+        if sep in chunk:
+            chunk = chunk.split(sep, 1)[0]
+            break
     names = []
     for ln in chunk.splitlines():
-        m = re.match(r"    (\S+)\s{2,}\S", ln)
+        m = re.match(r"    (\S+)(?:\s{2,}\S.*)?\s*$", ln)
         if m:
             names.append(m.group(1))
     return names
+
+
+def _this_minor():
+    return f"{sys.version_info.major}.{sys.version_info.minor}"
 
 
 class CliSurface(unittest.TestCase):
@@ -160,20 +175,36 @@ class CliSurface(unittest.TestCase):
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
         self.assertIn("OSS_REGEN_GOLDEN=1 sh tools/test.sh -p test_cli_surface.py", readme)
 
-    def test_help_outputs_match_goldens(self):
-        expected = set()
+    def test_help_exit_codes_and_paths(self):
+        """Exit codes and the path scan, on every Python. COLUMNS=80 pins wrapping."""
+        self.assertEqual(os.environ.get("COLUMNS"), "80")
         for slug, argv in self.help_cases():
             with self.subTest(slug=slug):
                 rc, out, err = self.invoke(argv)
                 want = 2 if argv == [] else 0
                 self.assertEqual(rc, want, slug)
                 self.assert_clean(out + err, slug)
+        self.assertEqual(self.invoke(["help"])[1:], self.invoke(["--help"])[1:])
+        self.assertEqual(self.net["n"], 0)
+
+    def test_help_outputs_match_goldens(self):
+        here = _this_minor()
+        version_path = GOLDEN / "VERSION"
+        if REGEN:
+            GOLDEN.mkdir(parents=True, exist_ok=True)
+            version_path.write_text(here + "\n", encoding="utf-8")
+        recorded = version_path.read_text(encoding="utf-8").strip()
+        if here != recorded:
+            self.skipTest(f"help goldens were recorded on Python {recorded}; this interpreter is {here}")
+        expected = {"VERSION"}
+        for slug, argv in self.help_cases():
+            with self.subTest(slug=slug):
+                _rc, out, err = self.invoke(argv)
                 out, err = self.normalise(out), self.normalise(err)
                 expected.add(f"{slug}.stdout")
                 expected.add(f"{slug}.stderr")
                 out_p, err_p = GOLDEN / f"{slug}.stdout", GOLDEN / f"{slug}.stderr"
                 if REGEN:
-                    GOLDEN.mkdir(parents=True, exist_ok=True)
                     out_p.write_text(out, encoding="utf-8")
                     err_p.write_text(err, encoding="utf-8")
                 self.assertEqual(out_p.read_text(encoding="utf-8"), out, slug)
@@ -184,9 +215,6 @@ class CliSurface(unittest.TestCase):
                 (GOLDEN / name).unlink()
             on_disk = {p.name for p in GOLDEN.glob("*") if p.is_file()}
         self.assertEqual(on_disk, expected)
-        self.assertEqual(self.net["n"], 0)
-        # `oss help` with no topic reprints `oss --help`.
-        self.assertEqual(self.invoke(["help"])[1:], self.invoke(["--help"])[1:])
 
     def test_every_subcommand_is_listed(self):
         bare = set(names_in_bare(self.invoke([])[2]))
