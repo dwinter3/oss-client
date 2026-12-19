@@ -47,8 +47,10 @@ class Env(unittest.TestCase):
         specs, dropins = b.load_agents(self.cfg)
         names = {self.api.register(n): n for n in specs}
         self.ledger = b.Ledger(r / "l.db")
+        self.addCleanup(self.ledger.close)   # the fixture's own connection: left open it surfaced as ResourceWarning in later tests
         self.d = b.Daemon(None, self.api, self.ledger, {a: FakeAdapter() for a in names}, "t", names=names)
         self.d.specs, self.d.dropins = dict(specs), set()
+        self.addCleanup(self.d.replies.close)   # the Daemon's second (shared) ledger connection
         self.d.reload_source = lambda: b.load_agents(self.cfg)
         self.d.reload_lock = self.d.reload_lock
         # The fixture daemon logs from its own threads (including "socket-listener-dead" when the socket is closed at teardown).

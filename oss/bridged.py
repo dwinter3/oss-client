@@ -1193,6 +1193,16 @@ class Ledger:
         self.db.executemany("INSERT INTO agents(name, agent_id) VALUES(?,?) ON CONFLICT(name) DO UPDATE SET agent_id=excluded.agent_id",
                             [(n, a) for a, n in names.items()])
 
+    def close(self):
+        self.db.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+        return False
+
     def known_agent(self, name):
         try:
             r = self.db.execute("SELECT agent_id FROM agents WHERE name=?", (name,)).fetchone()
@@ -2821,27 +2831,27 @@ def bind_agent(cfg_path, name, out=None):
     cfg = json.loads(Path(cfg_path).read_text())
     if name not in load_agents(cfg_path)[0]:
         raise SystemExit(f"{name!r} is not an agent in {cfg_path} or its agents.d")
-    ledger = Ledger(Path(os.path.expanduser(cfg.get("ledger", "~/.grok-bridge/bridged.db"))))
-    agent_id = ledger.known_agent(name)
-    if not agent_id:
-        raise SystemExit(f"{name!r} has no registered agent ID yet; start the daemon once first")
-    import secrets
-    token = secrets.token_urlsafe(32)
-    # Stage the file, switch the ledger, then publish the file. A failed stage or ledger bind leaves the
-    # current session working. A failed publish after the bind has already revoked the old binding: the
-    # temp file is removed and the operator must bind again.
-    path, tmp = stage_token(out or f"~/.grok-bridge/run/bind/{name}.token", token)
-    try:
-        _, gen = ledger.bind(name, agent_id, token)
-    except BaseException:
-        Path(tmp).unlink(missing_ok=True)
-        raise
-    try:
-        os.replace(tmp, path)
-    except BaseException:
-        Path(tmp).unlink(missing_ok=True)   # never leave a raw token behind
-        raise SystemExit(f"bound generation {gen} but could not write {path}; fix the path and bind again")
-    return {"bound": name, "agent_id": agent_id, "generation": gen, "token_file": str(path)}
+    with Ledger(Path(os.path.expanduser(cfg.get("ledger", "~/.grok-bridge/bridged.db")))) as ledger:
+        agent_id = ledger.known_agent(name)
+        if not agent_id:
+            raise SystemExit(f"{name!r} has no registered agent ID yet; start the daemon once first")
+        import secrets
+        token = secrets.token_urlsafe(32)
+        # Stage the file, switch the ledger, then publish the file. A failed stage or ledger bind leaves the
+        # current session working. A failed publish after the bind has already revoked the old binding: the
+        # temp file is removed and the operator must bind again.
+        path, tmp = stage_token(out or f"~/.grok-bridge/run/bind/{name}.token", token)
+        try:
+            _, gen = ledger.bind(name, agent_id, token)
+        except BaseException:
+            Path(tmp).unlink(missing_ok=True)
+            raise
+        try:
+            os.replace(tmp, path)
+        except BaseException:
+            Path(tmp).unlink(missing_ok=True)   # never leave a raw token behind
+            raise SystemExit(f"bound generation {gen} but could not write {path}; fix the path and bind again")
+        return {"bound": name, "agent_id": agent_id, "generation": gen, "token_file": str(path)}
 
 
 def bind_cli(cfg_path, name, out=None):
