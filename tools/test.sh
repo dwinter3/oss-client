@@ -1,6 +1,6 @@
 #!/bin/sh
-# The one way to run the oss-client tests, the way CI runs them (ci/buildspec-ci.yml: Python 3.13, the package installed
-# with its dependencies, then `python -m unittest discover -s tests`). Lanes and QA use this, so a failure here is a real one,
+# The one way to run the oss-client tests, the way CI runs them (tools/ci-matrix.sh runs this script on Python 3.11,
+# 3.12, 3.13 and 3.14 at the same time). Lanes and QA use this, so a failure here is a real one,
 # not an environment difference (system python3 without `cryptography` fails tests.test_store at import).
 #
 #   tools/test.sh                      the whole suite
@@ -8,7 +8,7 @@
 #   tools/test.sh -p 'test_status*.py' a subset
 #   OSS_TEST_CMD='uv run --python 3.13 python' tools/test.sh   use that interpreter command instead of building .venv (CI does)
 #
-# ResourceWarning is an error here (see the end of this file); CI's buildspec runs plain `unittest discover`.
+# ResourceWarning is an error here (see the end of this file). CI runs this same gate on 3.11 through 3.14 at once.
 # Idempotent: creates .venv once, reinstalls only when pyproject.toml or the Python changed. Exit status is unittest's.
 # Never touches your HOME config: pip ignores user and global pip config, and nothing is written outside the repo's .venv
 # (pip's download cache aside).

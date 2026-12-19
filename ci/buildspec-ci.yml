@@ -1,21 +1,26 @@
-# CI-AWS: oss-client "ci" check (uv runs the leak-gated suite on Python 3.11, 3.12, 3.13 and 3.14).
-# The release job (tag push, cosign, attestations) needs GitHub OIDC and stays out of this build.
+# CI-AWS: oss-client "ci" check. tools/ci-matrix.sh runs the leak-gated suite on Python 3.11,
+# 3.12, 3.13 and 3.14 at the same time. The release job (tag push, cosign, attestations) needs
+# GitHub OIDC and stays out of this build.
 version: 0.2
 env:
   variables:
     UV_CACHE_DIR: /root/.cache/uv
+    # Interpreter builds live under the uv cache path so the cache section keeps them.
+    UV_PYTHON_INSTALL_DIR: /root/.cache/uv/python
 phases:
   install:
     runtime-versions:
       python: 3.13
     commands:
+      - echo "phase install-start $(date -u +%Y-%m-%dT%H:%M:%SZ)"
       - pip install uv
+      - uv python install 3.11 3.12 3.13 3.14
+      - echo "phase install-done $(date -u +%Y-%m-%dT%H:%M:%SZ)"
   build:
     commands:
-      - OSS_TEST_CMD='uv run --python 3.11 python' sh tools/test.sh
-      - OSS_TEST_CMD='uv run --python 3.12 python' sh tools/test.sh
-      - OSS_TEST_CMD='uv run --python 3.13 python' sh tools/test.sh
-      - OSS_TEST_CMD='uv run --python 3.14 python' sh tools/test.sh
+      - echo "phase build-start $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+      - sh tools/ci-matrix.sh
+      - echo "phase build-done $(date -u +%Y-%m-%dT%H:%M:%SZ)"
 cache:
   paths:
     - /root/.cache/uv/**/*

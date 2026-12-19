@@ -37,13 +37,18 @@ class ToolsTestSh(unittest.TestCase):
 
     def test_it_matches_what_ci_runs(self):
         ci = (ROOT / "ci" / "buildspec-ci.yml").read_text()
-        # TOOL-CI-03: the leak-gated suite runs on the declared floor and the three versions above it, in that order.
+        matrix = (ROOT / "tools" / "ci-matrix.sh").read_text()
+        # TOOL-CI-03 versions, TOOL-CI-04 runs them together via tools/ci-matrix.sh (not four buildspec steps).
         versions = ("3.11", "3.12", "3.13", "3.14")
+        self.assertEqual(ci.count("sh tools/ci-matrix.sh"), 1)
+        self.assertNotIn("sh tools/test.sh", ci)
         for minor in versions:
-            self.assertIn(f"OSS_TEST_CMD='uv run --python {minor} python' sh tools/test.sh", ci)
-        positions = [ci.index(f"--python {minor} python") for minor in versions]
+            self.assertIn(f"OSS_TEST_CMD='uv run --python {minor} python' sh tools/test.sh", matrix)
+        positions = [matrix.index(f"--python {minor} python") for minor in versions]
         self.assertEqual(positions, sorted(positions))
         self.assertNotIn("python -m unittest discover", ci)
+        self.assertIn("UV_PYTHON_INSTALL_DIR: /root/.cache/uv/python", ci)
+        self.assertIn("/root/.cache/uv/**/*", ci)
         # The local default follows runtime-versions (still 3.13), not the first --python command.
         runtime = re.search(r"(?m)^\s*python:\s*(\d+\.\d+)\s*$", ci)
         self.assertIsNotNone(runtime, "runtime-versions must name the local default")
