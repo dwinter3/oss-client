@@ -26,7 +26,7 @@ class Grm11CliTests(unittest.TestCase):
     def test_no_command_exits_2_with_next_step(self):
         rc, _out, err = self.invoke()
         self.assertEqual(rc, 2)
-        self.assertIn("usage: oss", err)
+        self.assertNotIn("{join,leave", err)
         self.assertIn("no command", err.lower())
         self.assertIn("oss --help", err)
 

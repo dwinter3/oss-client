@@ -380,7 +380,40 @@ def _teardown(name, cfg_path, cfg, keep_binding, quiet=False, drop_dropin=True):
         say(f"oss leave: {name} removed ({len(manifest)} config edit(s) undone)")
 
 
+def _leave_all(a):
+    names = sorted(p.parent.name for p in (paths.home() / "agents").glob("*/agent.json")) if (paths.home() / "agents").is_dir() else []
+    if not names:
+        say("oss leave --all: no agents joined on this machine; nothing to do")
+        return 0
+    if not a.yes:
+        say(f"oss leave --all would remove {len(names)} agent(s): {', '.join(names)}")
+        if not sys.stdin.isatty():
+            err("oss leave --all: no terminal to ask on; check `oss status`, then pass --yes to proceed")
+            return 2
+        try:
+            if input("Leave all of them? [y/N] ").strip().lower() not in ("y", "yes"):
+                say("oss leave --all: cancelled, nothing changed")
+                return 1
+        except EOFError:
+            return 1
+    failed = []
+    for n in names:
+        try:
+            cmd_leave(argparse.Namespace(agent=n, keep_binding=a.keep_binding, all=False, yes=True))
+        except (Exception, SystemExit) as e:  # noqa: BLE001  one broken agent must not stop the rest
+            failed.append(n)
+            err(f"oss leave --all: could not remove {n}: {e if isinstance(e, SystemExit) and e.code not in (0, 1) and str(e) else type(e).__name__}")
+    say(f"oss leave --all: {len(names) - len(failed)} of {len(names)} removed" + (f"; failed: {', '.join(failed)} (`oss leave --agent NAME` shows why)" if failed else ""))
+    return 1 if failed else 0
+
+
 def cmd_leave(a):
+    if getattr(a, "all", False):
+        if a.agent:
+            die(2, "oss leave: use either --agent NAME or --all, not both")
+        return _leave_all(a)
+    if not a.agent:
+        die(2, "oss leave: name the agent to remove with --agent NAME, or use --all to remove every joined agent here (`oss status` lists them)")
     ad, _ = load_agent(a.agent)
     path = Path(ad["daemon_config"])
     _teardown(a.agent, path, json.loads(path.read_text()), a.keep_binding)
@@ -897,6 +930,7 @@ _CMD_ALIASES = {
     "handoff": "capture",
 }
 # Extra words for a mistyped command whose real replacement is more than one step (suggest only; never run anything).
+_JOIN_WORDS = frozenset(("agent", "add", "new", "create", "setup", "init", "onboard", "enroll", "register", "connect"))
 _CMD_HINTS = {"handoff": "`oss capture` reads a harness's history into files, and `oss push` then uploads them to your scope"}
 
 _HARNESS_ALIASES = {
@@ -992,9 +1026,10 @@ def _flag_error_msg(parser, bad, cmd=None, top_parser=None, sub_choices=None, ra
             return f"{base}. Put subcommand options after {target!r}; did you mean 'oss {target} {bad[0]}'?"
     match = difflib.get_close_matches(first, _option_strings(parser), n=1, cutoff=0.6)
     help_cmd = f"oss {cmd} --help" if cmd else "oss --help"
+    tail = f" Run '{help_cmd}' for options." if cmd else ""   # the top-level hint line already says it
     if match:
-        return f"{base}. Did you mean {match[0]!r}? Run '{help_cmd}' for options."
-    return f"{base}. Run '{help_cmd}' for options."
+        return f"{base}. Did you mean {match[0]!r}?{tail}"
+    return f"{base}.{tail}"
 
 
 def _unknown_flags(parser, tokens):
@@ -1089,14 +1124,37 @@ def cmd_help(a):
     return 0
 
 
+TOP_HINT = "Run 'oss --help' for commands, or 'oss <command> --help'."
+JOIN_EXAMPLE = "oss join --harness claude --agent my-agent-name"
+
+
+class _TopParser(argparse.ArgumentParser):
+    """The top-level parser: an error is one `oss: error: ...` line and one hint line, not the usage and an 18-command list."""
+
+    def error(self, message):
+        self.exit(2, f"oss: error: {message}\n{TOP_HINT}\n")
+
+
+class _JoinParser(argparse.ArgumentParser):
+    def error(self, message):
+        if "the following arguments are required" in message:
+            raw = getattr(self, "_raw", [])
+            after = raw[raw.index("join") + 1:] if "join" in raw else []
+            stray = next((t for t in after[:1] if not t.startswith("-")), None)
+            message = (f"oss join needs both --harness and --agent (missing: {message.split(': ', 1)[-1]})"
+                       + (f"; {stray!r} is not an option, the agent name goes after --agent" if stray else "")
+                       + f". Example: {JOIN_EXAMPLE}. Run 'oss join --help' for all options")
+        super().error(message)
+
+
 def main(argv=None):
-    p = argparse.ArgumentParser(prog="oss", description=helptopics.ABOUT + " This command installs and checks the client; the client is free to install.")
+    p = _TopParser(prog="oss", description=helptopics.ABOUT + " This command installs and checks the client; the client is free to install.")
     p.add_argument("--version", action="version", version=f"oss {__version__}")
     p.formatter_class = argparse.RawDescriptionHelpFormatter
     p.epilog = ((p.epilog + "\n\n" if p.epilog else "") + helptopics.MESSAGING_EPILOG + "\n\n" + helptopics.COMMON_OPTIONS + "\n\n"
                 + "Exit codes: 0 success; 1 ran but failed, did nothing, or the environment is not ready; "
                 + "2 bad usage or validation. No separate exit 3.")
-    sub = p.add_subparsers(dest="cmd", required=True)
+    sub = p.add_subparsers(dest="cmd", required=True, metavar="COMMAND", parser_class=argparse.ArgumentParser)
     hp = sub.add_parser("help", help="help topics: `oss help messaging` says where send, reply, inbox, search and the rest live")
     hp.add_argument("topic", nargs="?", type=_help_topic_type(sub.choices),
                     metavar="{" + ",".join(sorted(helptopics.TOPICS)) + "}", help="messaging, wake, identity")
@@ -1104,7 +1162,9 @@ def main(argv=None):
     for topic in ("wake", "identity"):   # not commands: a guess at one prints the help topic instead of an invalid-choice error
         tp = sub.add_parser(topic)   # no help=: argparse then leaves it out of the command list
         tp.set_defaults(fn=cmd_help, topic=topic)
-    j = sub.add_parser("join", help="register or bind an agent and wire a harness to the OSS mailbox")
+    j = sub.add_parser("join", help="register or bind an agent and wire a harness to the OSS mailbox",
+                       usage="oss join --harness HARNESS --agent NAME [options]")
+    j.__class__ = _JoinParser   # add_parser does not take a per-command parser class
     join_harnesses = sorted(registry())
     j.add_argument("--harness", required=True, action=_SingleValueAction, choices=join_harnesses,
                    type=_harness_type(join_harnesses), metavar="{" + ",".join(join_harnesses) + "}",
@@ -1122,7 +1182,9 @@ def main(argv=None):
     j.add_argument("--user-home", help=argparse.SUPPRESS)
     j.set_defaults(fn=cmd_join)
     l = sub.add_parser("leave", help=helptopics.LEAVE_HELP, description=helptopics.LEAVE_DESCRIPTION)
-    l.add_argument("--agent", type=_agent_name, required=True, help="the agent to remove, as named in `oss join` (`oss status` lists the agents joined on this machine)")
+    l.add_argument("--agent", type=_agent_name, help="the agent to remove, as named in `oss join` (`oss status` lists the agents joined on this machine)")
+    l.add_argument("--all", action="store_true", help="remove every agent joined on this machine (asks first unless --yes); exit 1 if any could not be removed")
+    l.add_argument("--yes", action="store_true", help="with --all: do not ask for confirmation")
     l.add_argument("--keep-binding", action="store_true", help="keep the agent's hub binding and token file, so a later `oss join` of the same name reuses them; the harness config edits and the daemon drop-in are still undone and its settings file (agent.json) is removed")
     l.set_defaults(fn=cmd_leave)
     d = sub.add_parser("doctor", help=helptopics.DOCTOR_HELP, description=helptopics.DOCTOR_DESCRIPTION)
@@ -1221,6 +1283,7 @@ def main(argv=None):
                     help="path to an existing downloaded file named oss_client-<version>-<python>-<abi>-<platform>.whl")
     si.set_defaults(fn=cmd_self_install)
     raw = list(sys.argv[1:] if argv is None else argv)
+    j._raw = raw
     bad_dash = _unicode_dash_flags(raw)
     if bad_dash:   # before the command lookup: a token starting with a long dash would otherwise be taken for the command
         tok, fixed = bad_dash
@@ -1228,7 +1291,7 @@ def main(argv=None):
         p.error(f"unknown option {tok!r}: it starts with {lead!r} (U+{ord(lead):04X} {unicodedata.name(lead, 'DASH')}), not a plain -. "
                 f"Did you mean {fixed.split('=')[0]}? Type two hyphens; autocorrect often turns -- into a long dash.")
     if not raw:
-        p.error("no command given. Run 'oss --help' to see commands (e.g. 'oss status', 'oss doctor', 'oss join --help').")
+        p.error("no command given (for example 'oss status', 'oss doctor' or 'oss join --harness claude --agent my-agent-name')")
     if raw in (["-v"], ["-V"]):   # a lone -v or -V is --version; any other unknown flag is still named in the error
         raw = ["--version"]
     cmd_idx = next((i for i, t in enumerate(raw) if not t.startswith("-")), None)
@@ -1239,11 +1302,14 @@ def main(argv=None):
             p.error(_flag_error_msg(p, top_bad, sub_choices=sub.choices, raw=raw))
         if cmd_idx is not None and raw[cmd_idx] not in sub.choices:
             bad_cmd = raw[cmd_idx]
-            cand = _suggest_command(bad_cmd, sub.choices)
+            cand = "join" if bad_cmd.strip().lower() in _JOIN_WORDS else _suggest_command(bad_cmd, sub.choices)
+            if cand == "join":
+                p.error(f"unknown command {bad_cmd!r}. Did you mean 'join'? Wiring an agent is `oss join --harness HARNESS --agent NAME`, "
+                        f"for example `{JOIN_EXAMPLE}`. Run 'oss join --help' for options.")
             if cand:
                 hint = _CMD_HINTS.get(bad_cmd.strip().lower())
-                p.error(f"unknown command {bad_cmd!r}. Did you mean {cand!r}? Run 'oss {cand} --help' or 'oss --help'." + (f" Note: {hint}." if hint else ""))
-            p.error(f"unknown command {bad_cmd!r}. Run 'oss --help' to list available commands.")
+                p.error(f"unknown command {bad_cmd!r}. Did you mean {cand!r}? Run 'oss {cand} --help'." + (f" Note: {hint}." if hint else ""))
+            p.error(f"unknown command {bad_cmd!r}")
         if cmd_idx is not None and raw[cmd_idx] in sub.choices and raw[cmd_idx] != "run":
             sub_tokens = raw[cmd_idx + 1:]
             before_dd = sub_tokens[:sub_tokens.index("--")] if "--" in sub_tokens else sub_tokens
