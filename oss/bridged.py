@@ -19,7 +19,7 @@ hub never rejects them.
 
 Standard library only. Credentials come from an AWS shared-credentials profile and are never logged.
 """
-import configparser, datetime, errno, shutil, socket, threading, hashlib, hmac, json, os, re, sqlite3, subprocess, sys, time, urllib.error, urllib.parse, urllib.request  # noqa: E401
+import configparser, datetime, errno, shutil, stat, socket, threading, hashlib, hmac, json, os, re, sqlite3, subprocess, sys, time, urllib.error, urllib.parse, urllib.request  # noqa: E401
 from collections import OrderedDict
 from pathlib import Path
 
@@ -1465,6 +1465,102 @@ def _cursor_of(path):
         return 0, 0
 
 
+INBOX_MAC_LABEL = "oss-inbox-v1"
+
+
+class InboxKeyError(Exception):
+    """The agent's inbox key is missing (when it must exist), unreadable, or not owner-only."""
+
+
+def inbox_key_path(inbox):
+    return str(Path(os.path.expanduser(str(inbox)))) + ".key"
+
+
+def inbox_canon(rec):
+    """Canonical bytes the MAC covers: a fixed-order JSON array, so no field can slide into another."""
+    return json.dumps([INBOX_MAC_LABEL, rec.get("id"), rec.get("from"), rec.get("to"), rec.get("text"), rec.get("at"), rec.get("seq")],
+                      ensure_ascii=False, separators=(",", ":")).encode()
+
+
+def inbox_mac(key, rec):
+    return hmac.new(key, inbox_canon(rec), hashlib.sha256).hexdigest()
+
+
+def inbox_rec_ok(key, rec, expect_to=None):
+    """True when rec carries a valid mac over its own fields (constant-time compare)."""
+    mac = rec.get("mac")
+    if not isinstance(mac, str) or not re.fullmatch(r"[0-9a-f]{64}", mac):
+        return False
+    if not (all(isinstance(rec.get(k), str) for k in ("id", "from", "to", "text"))
+            and isinstance(rec.get("at"), (int, float)) and not isinstance(rec.get("at"), bool)
+            and isinstance(rec.get("seq"), int) and not isinstance(rec.get("seq"), bool)):
+        return False
+    if not hmac.compare_digest(mac, inbox_mac(key, rec)):
+        return False
+    return not (expect_to and rec["to"] and rec["to"] != expect_to)
+
+
+def read_inbox_key(path):
+    """{"key": bytes, "legacy": {...}} or None when there is no key file. A key that exists but is not a regular owner-only
+    file of this user, or does not parse, raises InboxKeyError: never treated as absent."""
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        return None
+    except OSError as e:
+        raise InboxKeyError(f"inbox key unreadable: {type(e).__name__}") from None
+    if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o077:
+        raise InboxKeyError("inbox key is not an owner-only regular file")
+    try:
+        with open(path) as fh:
+            d = json.load(fh)
+        key = bytes.fromhex(d["key"])
+        if d.get("v") != 1 or len(key) != 32:
+            raise ValueError("shape")
+        return {"key": key, "legacy": d.get("legacy") if isinstance(d.get("legacy"), dict) else {}}
+    except (OSError, ValueError, KeyError, TypeError):
+        raise InboxKeyError("inbox key file is corrupt") from None
+
+
+def ensure_inbox_key(inbox, pull_inbox=None):
+    """Create the agent's inbox key if it does not exist (owner-only, O_EXCL) and return it. The first creation records the
+    inbox files that already exist, so records written before signing existed stay readable (migration rule, see
+    verify_ok in oss_mcp.py): only bytes up to that size, in that same file, count as legacy."""
+    path = inbox_key_path(inbox)
+    have = read_inbox_key(path)
+    if have:
+        return have
+    import secrets
+    legacy = {}
+    for role, p in (("inbox", inbox), ("pull", pull_inbox or pull_path_of(inbox))):
+        try:
+            st = os.stat(os.path.expanduser(str(p)))
+            legacy[role] = [st.st_ino, st.st_size]
+        except OSError:
+            pass
+    key = secrets.token_bytes(32)
+    body = json.dumps({"v": 1, "key": key.hex(), "created": time.time(), "legacy": legacy}).encode()
+    Path(path).parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    except FileExistsError:
+        return read_inbox_key(path)   # another writer won the race
+    try:
+        os.write(fd, body)
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    return {"key": key, "legacy": legacy}
+
+
+_LAST_SEQ = [0]
+
+
+def _next_seq():
+    _LAST_SEQ[0] = max(_LAST_SEQ[0] + 1, time.time_ns())
+    return _LAST_SEQ[0]
+
+
 class ClaudeChannel:
     """Claude Code through an MCP channel: append to the agent's inbox file; oss_mcp.py in channel mode
     (AB_CHANNEL_INBOX) tails it and emits notifications/claude/channel into the running session.
@@ -1482,9 +1578,11 @@ class ClaudeChannel:
     name = "claude"
 
     def __init__(self, inbox, pull_inbox=None, delivery="auto", run=subprocess.run, lsof="/usr/sbin/lsof",
-                 ps="/bin/ps", lsof_cache=None):
+                 ps="/bin/ps", lsof_cache=None, agent="", signed=False):
         self.inbox = Path(os.path.expanduser(inbox))
         self.pull_inbox = Path(os.path.expanduser(pull_inbox)) if pull_inbox else Path(pull_path_of(self.inbox))
+        self.agent = str(agent or "")
+        self.signed = bool(signed)   # joined agents: the key must already exist (a deleted key is an error, not a fresh start)
         self.delivery = delivery if delivery in ("auto", "channel", "pull") else "auto"
         self.run, self.lsof, self.ps = run, lsof, ps
         self.lsof_cache = lsof_cache if lsof_cache is not None else _LSOF_CACHE
@@ -1569,26 +1667,48 @@ class ClaudeChannel:
         finally:
             os.close(fd)
 
-    def inject(self, text, msg_id):
-        """Append the record where this session will read it. Returns "pull" when it went to the pull inbox."""
+    def _key(self):
+        """The signing key. A joined agent's key must exist; any other adapter creates it on first use (the upgrade path)."""
+        if self.signed:
+            k = read_inbox_key(inbox_key_path(self.inbox))
+            if not k:
+                raise InboxKeyError("inbox key is missing; re-run `oss join --agent " + (self.agent or "NAME") + "`")
+            return k
+        return ensure_inbox_key(self.inbox, self.pull_inbox)
+
+    def _record(self, msg_id, text, sender, **extra):
+        rec = {"id": str(msg_id), "from": str(sender or ""), "to": self.agent, "text": text, "at": time.time(),
+               "seq": _next_seq(), **extra}
+        rec["mac"] = inbox_mac(self._key()["key"], rec)
+        return rec
+
+    def inject(self, text, msg_id, sender=""):
+        """Append the signed record where this session will read it. Returns "pull" when it went to the pull inbox."""
         where = self.where(msg_id)
         if where:
             return "pull" if where == "pull" else None   # a retry after a crash, or a duplicate hub delivery
         if self.mode() == "pull":
-            self._append(self.pull_inbox, {"id": str(msg_id), "text": text, "at": time.time()})
+            self._append(self.pull_inbox, self._record(msg_id, text, sender))
             log("pull-inbox-append", id=str(msg_id), reason=self.mode_reason)
             return "pull"
-        self._append(self.inbox, {"id": str(msg_id), "text": text})
+        self._append(self.inbox, self._record(msg_id, text, sender))
         return None
 
-    @staticmethod
-    def _ids(path, limit=None):
-        """(id, end offset) for each whole record in path, reading at most `limit` bytes."""
+    def _ids(self, path, limit=None):
+        """(id, end offset) for each whole, VERIFIED record in path, reading at most `limit` bytes. A forged record must not
+        count: otherwise appending a fake with a future message id would make the daemon think the real one was delivered."""
         try:
             with open(path, "rb") as fh:
                 data = fh.read() if limit is None else fh.read(limit)
+                ino = os.fstat(fh.fileno()).st_ino
         except FileNotFoundError:
             return
+        try:
+            k = read_inbox_key(inbox_key_path(self.inbox))
+        except InboxKeyError as e:
+            log("inbox-key-unusable", error=str(e)[:80])
+            return
+        role = "pull" if Path(path) == self.pull_inbox else "inbox"
         off = 0
         while b"\n" in data:
             line, data = data.split(b"\n", 1)
@@ -1597,8 +1717,18 @@ class ClaudeChannel:
                 rec = json.loads(line)
             except ValueError:
                 continue
-            if isinstance(rec, dict) and rec.get("id"):
-                yield str(rec["id"]), off
+            if not (isinstance(rec, dict) and rec.get("id")):
+                continue
+            if k is not None:
+                legacy = k["legacy"].get(role)
+                if "mac" in rec:
+                    ok = inbox_rec_ok(k["key"], rec, self.agent or None)
+                else:
+                    ok = bool(legacy) and legacy[0] == ino and off <= legacy[1]
+                if not ok:
+                    log("inbox-record-rejected", reason="bad-mac" if "mac" in rec else "unsigned", offset=off, file=Path(path).name)
+                    continue
+            yield str(rec["id"]), off
 
     def where(self, msg_id):
         mid = str(msg_id)
@@ -1753,7 +1883,8 @@ def _build_adapter(spec):
         pw = Path(os.path.expanduser(spec["password_file"])).read_text().strip() if spec.get("password_file") else None
         return OpenCode(spec["base"], spec["session"], password=pw, delivery=spec.get("delivery", "queue"))
     if kind == "claude":
-        return ClaudeChannel(spec["inbox"], pull_inbox=spec.get("pull_inbox"), delivery=spec.get("delivery", "auto"))
+        return ClaudeChannel(spec["inbox"], pull_inbox=spec.get("pull_inbox"), delivery=spec.get("delivery", "auto"),
+                             agent=spec.get("agent", ""), signed=spec.get("inbox_signed") is True)
     if kind == "agy":
         return AgyAgent(spec["conversation"], agy=spec.get("agy"), home=spec.get("home"))
     raise ValueError(f"unknown adapter {kind!r}")
@@ -2388,7 +2519,7 @@ class Daemon:
             placed = adapter.inject(envelope({**m, "id": msg_id}, getattr(adapter, "reply", None) or self.reply_cmd,
                                     peer_reply=peer_gen is not None and getattr(adapter, "reply", None) == "tool",
                                     sender_hint=self._sender_hint(m), me=self.names.get(agent),
-                                    context=ctx_text), msg_id)
+                                    context=ctx_text), msg_id, **({"sender": str(m.get("from") or "")} if isinstance(adapter, ClaudeChannel) else {}))
         except Exception as e:  # noqa: BLE001
             log("inject-failed", id=msg_id, attempt=attempts, error=type(e).__name__)
             self.ledger.set(msg_id, "failed", attempts=attempts)
