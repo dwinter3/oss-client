@@ -19,8 +19,8 @@ ROWS = [
     ("GRM-72", 1, (("doctor", "--json"),), '"agents": []'),
     ("GRM-59", 2, (("doctor", "--bogus"),), "usage: oss doctor"),
     ("GRM-69", 2, (("status", "--bogus"),), "usage: oss status"),
-    ("GRM-60", 1, (("join", "--harness", "kimi", "--agent", "bob", "--dry-run"),), "no daemon config"),
-    ("GRM-68", 1, (("join", "--harness", "kimi", "--agent", "bob", "--dry-run"),), "no daemon config"),
+    ("GRM-60", 0, (("join", "--harness", "kimi", "--agent", "bob", "--dry-run"),), "no daemon config yet"),
+    ("GRM-68", 0, (("join", "--harness", "kimi", "--agent", "bob", "--dry-run"),), "no daemon config yet"),
     ("GRM-62", 2, ((),), "no command given"),
     ("GRM-63", 2, (
         ("join", "--harness", "kimi", "--agent", "your-agent", "--dry-run"),

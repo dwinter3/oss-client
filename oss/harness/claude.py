@@ -25,6 +25,10 @@ def marketplace_dir():
 
 
 def write(ctx):
+    if files.DRY is not None:   # dry run: the plugin install and marketplace steps are only described by the caller
+        files.json_set(ctx.workspace / ".claude" / "settings.local.json", ["permissions", "allow"], TOOLS,
+                       ctx.manifest, replace=ctx.replace)
+        return
     exe = shutil.which("claude")
     if not exe:
         raise RuntimeError("claude is not on PATH; install Claude Code first")

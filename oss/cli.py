@@ -45,11 +45,11 @@ def vtuple(text):
 
 # --------------------------------------------------------------------------- shared lookups
 
-def daemon_cfg(args):
+def daemon_cfg(args, remember=True):
     path = paths.daemon_config_path(getattr(args, "daemon_config", None))
     cfg = json.loads(path.read_text())
     cur = paths.global_config()
-    if cur.get("daemon_config") != str(path):
+    if remember and cur.get("daemon_config") != str(path):
         paths.home().mkdir(parents=True, mode=0o700, exist_ok=True)
         files.atomic_write(paths.home() / "config.json", json.dumps({**cur, "daemon_config": str(path)}, indent=2) + "\n", 0o600)
     return path, cfg
@@ -155,6 +155,64 @@ def ask_share_logs(a, cfg_path, cfg):
         err(f"oss: could not record the log-sharing choice ({e}); it stays off")
 
 
+def _pretty(p, ctx=None):
+    """A path as the user would type it: ~/… under the user's home (or the harness's), $OSS_HOME/… under a custom OSS_HOME."""
+    s = str(p)
+    bases = [(str(paths.home()), "~/.oss" if str(paths.home()) == os.path.expanduser("~/.oss") else "$OSS_HOME"),
+             (os.path.expanduser("~"), "~")]
+    if ctx is not None:
+        bases.append((str(ctx.user_home), "~"))
+    for base, label in sorted(bases, key=lambda b: -len(b[0])):
+        if base and base != "/" and (s == base or s.startswith(base.rstrip("/") + "/")):
+            return label + s[len(base):]
+    return s
+
+
+def _edit_summary(e, ctx):
+    if e["type"] == "json":
+        return f"would edit {_pretty(e['file'], ctx)}: set {'.'.join(e['keypath'])}" + ("" if not e.get("preexisting") else " (already in place)")
+    if e["type"] == "toml":
+        return f"would edit {_pretty(e['file'], ctx)}: add the managed block oss:{e['block']}"
+    if e["type"] == "mdblock":
+        return f"would edit {_pretty(e['file'], ctx)}: add the managed block oss:{e.get('block', '')}"
+    return f"would run: {e.get('what', e['type'])}"
+
+
+def _join_preview(a, mod, ctx, scope, cfg_path, sock, dropin, token_file, notes):
+    """`oss join --dry-run`: the harness writers run for real against a recording sandbox (files.DRY), so a join-twice conflict
+    or an unreadable config is found here exactly as a real join would find it, and nothing is written."""
+    name = ctx.name
+    probe = Ctx(name, a.harness, scope, ctx.workspace, a.session, json.loads(json.dumps(ctx.manifest)),
+                user_home=a.user_home, replace=a.replace)
+    probe.manifest[:] = []
+    files.DRY = []
+    try:
+        mod.write(probe)
+    except (ValueError, RuntimeError) as e:   # files.Conflict is a ValueError: "already exists ... pass --replace"
+        files.DRY = None
+        die(1, f"oss: a real join would stop here: {e}")
+    finally:
+        files.DRY = None
+    say(f"oss join (dry run): {name} on {a.harness}, wake={mod.WAKE}")
+    if (ctx.agent_dir / "agent.json").is_file():
+        say(f"  {name} is already joined here; joining again refreshes it (use --replace to overwrite a differing oss entry)")
+    for e in probe.manifest:
+        say("  " + _edit_summary(e, ctx))
+    if a.harness == "claude":
+        say(f"  would install the oss plugin into Claude Code ({scope} scope, workspace {_pretty(ctx.workspace, ctx)})")
+    say(f"  would write drop-in {_pretty(dropin, ctx)}" if cfg_path else f"  would write drop-in agents.d/{name}.json next to bridged.json")
+    if cfg_path:
+        say(f"  would reload the daemon on {_pretty(sock, ctx)}")
+    say(f"  would bind on the hub: token -> {_pretty(token_file, ctx)}")
+    say(f"  would write {_pretty(ctx.agent_dir / 'agent.json', ctx)}")
+    for n in notes:
+        say(f"  note: {n}")
+    if not cfg_path:
+        say("  " + paths.NO_DAEMON_CONFIG.replace("oss: ", "", 1))
+    say("  dry run: nothing was written")
+    return 0
+
+
 def cmd_join(a):
     name = a.agent
     reject_placeholder_name(name)
@@ -164,41 +222,56 @@ def cmd_join(a):
     scope = a.scope or mod.DEFAULT_SCOPE
     if scope not in mod.SCOPES:
         die(2, f"oss: {a.harness} supports --scope {'|'.join(mod.SCOPES)}")
-    cfg_path, cfg = daemon_cfg(a)
-    if name in cfg.get("agents", {}):
-        raise SystemExit(f"oss: {name!r} is wired by hand in {cfg_path}; use `oss adopt` (planned), not join")
     adir = paths.agent_dir(name)
     workspace = Path(os.path.expanduser(a.workspace)) if a.workspace else adir / "workspace"
     manifest = paths.read_json(adir / "written.json", []) or []   # a re-join keeps the record of the first
     ctx = Ctx(name, a.harness, scope, workspace, a.session, manifest, user_home=a.user_home, replace=a.replace)
     try:
-        spec = mod.adapter_spec(ctx)
+        spec = mod.adapter_spec(ctx)   # the harness's own session checks (codex thread, opencode session) need no daemon
     except ValueError as e:
         die(2, f"oss: {e}")
+    try:
+        cfg_path, cfg = daemon_cfg(a, remember=not a.dry_run)
+    except SystemExit as e:
+        if str(e) != paths.NO_DAEMON_CONFIG:
+            raise
+        if not a.dry_run:
+            die(1, f"{paths.NO_DAEMON_CONFIG}\n  Next: oss join --harness {a.harness} --agent {name} --daemon-config PATH/TO/bridged.json")
+        cfg_path, cfg = None, {}
+    if name in cfg.get("agents", {}):
+        raise SystemExit(f"oss: {name!r} is wired by hand in {cfg_path}; use `oss adopt` (planned), not join")
     sock = socket_of(cfg)
-    # preflight
     exe, ver = version_of(*[mod.binary()[0]], mod.binary()[1])
     need = MIN_VERSIONS.get(a.harness)
-    if not exe:
-        raise SystemExit(f"oss: {mod.binary()[0]} is not on PATH; install it first")
-    if need and vtuple(ver) and vtuple(ver) < need:
-        raise SystemExit(f"oss: {a.harness} {ver} is older than the supported minimum {'.'.join(map(str, need))}")
-    try:
-        h = ask(sock, {"op": "hello"})
-    except OSError:
-        h = None
-    if not h or not h.get("ok"):
-        raise SystemExit(f"oss: the OSS daemon is not answering on {sock}.\n"
-                         f"  It must run a build with agents.d reload. If it is stopped, start it first; I never restart it for you.")
-    dropin = bridged.agents_dir(cfg, cfg_path) / f"{name}.json"
+    notes = []
+    if a.dry_run:   # a preview never fails on what a real join would need from the machine: it says so
+        if not exe:
+            notes.append(f"{mod.binary()[0]} is not on PATH; a real join needs it installed first")
+        elif need and vtuple(ver) and vtuple(ver) < need:
+            notes.append(f"{a.harness} {ver} is older than the supported minimum {'.'.join(map(str, need))}")
+        if cfg_path is not None:
+            try:
+                h = ask(sock, {"op": "hello"})
+            except OSError:
+                h = None
+            if not h or not h.get("ok"):
+                notes.append(f"the OSS daemon is not answering on {_pretty(sock, ctx)}; a real join needs it running")
+    else:
+        if not exe:
+            raise SystemExit(f"oss: {mod.binary()[0]} is not on PATH; install it first")
+        if need and vtuple(ver) and vtuple(ver) < need:
+            raise SystemExit(f"oss: {a.harness} {ver} is older than the supported minimum {'.'.join(map(str, need))}")
+        try:
+            h = ask(sock, {"op": "hello"})
+        except OSError:
+            h = None
+        if not h or not h.get("ok"):
+            raise SystemExit(f"oss: the OSS daemon is not answering on {sock}.\n"
+                             f"  It must run a build with agents.d reload. If it is stopped, start it first; I never restart it for you.")
+    dropin = (bridged.agents_dir(cfg, cfg_path) if cfg_path else Path("agents.d")) / f"{name}.json"
     token_file = adir / "token"
-    plan = [f"drop-in {dropin}", f"daemon reload on {sock}", f"bind token -> {token_file}",
-            f"{a.harness} config ({scope} scope, workspace {workspace})"]
     if a.dry_run:
-        say(f"oss join (dry run): {name} on {a.harness}, wake={mod.WAKE}")
-        for p in plan:
-            say("  would write " + p)
-        return 0
+        return _join_preview(a, mod, ctx, scope, cfg_path, sock, dropin, token_file, notes)
     say(f"oss join {name} ({a.harness}, wake={mod.WAKE})")
     ask_share_logs(a, cfg_path, cfg)
     existed = (adir / "agent.json").is_file()   # a re-join must never destroy what already works

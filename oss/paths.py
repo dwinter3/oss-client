@@ -26,12 +26,15 @@ def global_config():
     return read_json(home() / "config.json", {}) or {}
 
 
+NO_DAEMON_CONFIG = ("oss: no daemon config yet: bridged.json is created by the installer (curl … | sh, or `oss join --code XXXX` once available). "
+                    "Pass --daemon-config PATH once (it is remembered in ~/.oss/config.json) or set OSS_DAEMON_CONFIG.")
+
+
 def daemon_config_path(explicit=None):
     """The daemon's bridged.json: --daemon-config, then $OSS_DAEMON_CONFIG, then ~/.oss/config.json."""
     p = explicit or os.environ.get("OSS_DAEMON_CONFIG") or global_config().get("daemon_config")
     if not p:
-        raise SystemExit("oss: no daemon config. Pass --daemon-config <bridged.json> once "
-                         "(it is remembered in ~/.oss/config.json) or set OSS_DAEMON_CONFIG.")
+        raise SystemExit(NO_DAEMON_CONFIG)
     p = Path(os.path.expanduser(p)).resolve()
     if not p.is_file():
         raise SystemExit(f"oss: daemon config {p} not found")
