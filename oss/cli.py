@@ -1,16 +1,16 @@
 """oss: join / leave / doctor / run / status / capture / hydrate / update. Deterministic: no model calls anywhere in this file."""
-import argparse, difflib, json, os, re, shutil, subprocess, sys, textwrap, time, unicodedata, urllib.parse
+import argparse, difflib, json, os, re, shutil, subprocess, sys, textwrap, time, urllib.parse
 from pathlib import Path
 
-from . import __version__, bridged, files, paths
+from . import __version__, bridged, cli_args, files, paths
 from . import diag
 from . import helptext as helptopics   # not `helptext`: main() has a loop variable of that name
 from .daemonclient import ask
 from .harness import Ctx, registry, version_of
 
-NAME_RE = bridged.NAME_RE
+NAME_RE = cli_args.NAME_RE
 # Docs literals that match NAME_RE. Exact match after one <> or {} pair is unwrapped, not a substring.
-_PLACEHOLDER_NAMES = frozenset({"agent_name", "your-agent", "name", "example", "my-agent", "changeme", "agent", "test"})
+_PLACEHOLDER_NAMES = cli_args.PLACEHOLDER_NAMES
 MIN_VERSIONS = {"claude": (2, 1, 292), "opencode": (2, 5, 0), "codex": (0, 170, 0), "grok": (1, 0, 100), "agy": (1, 5, 0), "kimi": (2, 10, 0)}
 
 
@@ -59,50 +59,28 @@ def socket_of(cfg):
     return os.path.expanduser(cfg.get("socket", "~/.grok-bridge/run/bridge.sock"))
 
 
-_QUOTES = "\u201c\u201d\u201e\u201f\u2018\u2019\u201a\u201b\u00ab\u00bb\u2039\u203a\"'`"
-_DASHES = "\u2010\u2011\u2012\u2013\u2014\u2015\u2212\ufe58\ufe63\uff0d"
-_HIDDEN = "\u00a0\u1680\u180e\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u200b\u200c\u200d\u202f\u205f\u2060\u3000\ufeff"
+def _as_type_error(fn, value):
+    try:
+        return fn(value)
+    except cli_args.ArgProblem as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from exc
 
 
 def clean_agent_name(value):
     """Undo paste damage in a name without ever rewriting one silently: one surrounding pair of quotes is stripped; a smart quote,
     Unicode dash or invisible space left inside is refused by name and U+code, because a-b and a<en dash>b must not collide."""
-    s = str(value)
-    if len(s) >= 2 and s[0] in _QUOTES and s[-1] in _QUOTES:
-        s = s[1:-1]
-    for i, ch in enumerate(s):
-        if ch in _QUOTES and ch not in "\"'`" or ch in _DASHES or ch in _HIDDEN:
-            nm = unicodedata.name(ch, "UNKNOWN CHARACTER")
-            if ch in _DASHES:
-                fix = "type a plain hyphen-minus - (U+002D) instead"
-            elif ch in _QUOTES:
-                fix = "remove it; names use only a-z 0-9 _ - (quotes around the whole name are fine and are stripped)"
-            else:
-                fix = "delete it, or use - between words"
-            hint = " Smart quotes typed; use plain characters." if ch in _QUOTES and ch not in "\"'`" else ""
-            raise argparse.ArgumentTypeError(f"--agent has {ch!r} (U+{ord(ch):04X} {nm}) at position {i + 1}; {fix}.{hint}")
-    return s
+    return _as_type_error(cli_args.clean_agent_name, value)
 
 
 def _agent_name(value):
     """argparse type= for every --agent: an empty or whitespace-only name is refused (it used to be silently ignored); paste damage
     (curly quotes, Unicode dashes, non-breaking or zero-width spaces) is cleaned or refused with the character named (GRM-12)."""
-    if not str(value).strip():
-        raise argparse.ArgumentTypeError("--agent needs a name (got an empty value)")
-    return clean_agent_name(value)
+    return _as_type_error(cli_args.agent_name, value)
 
 
 def _unicode_dash_flags(raw):
     """A flag typed with a Unicode dash (macOS autocorrect turns -- into an em dash): (token, ascii form) or None."""
-    for t in raw:
-        if t == "--":
-            return None
-        k = 0
-        while k < len(t) and (t[k] in _DASHES or t[k] == "-"):
-            k += 1
-        if k and any(c in _DASHES for c in t[:k]) and k < len(t) and t[k].isascii() and t[k].isalpha():
-            return t, "--" + t[k:]
-    return None
+    return cli_args.unicode_dash_flag(raw)
 
 
 def reject_placeholder_name(name, joined_ok=False):
@@ -111,12 +89,9 @@ def reject_placeholder_name(name, joined_ok=False):
     can be inspected and then left; only new joins are refused."""
     if joined_ok and (paths.agent_dir(str(name or "").strip()) / "agent.json").is_file():
         return
-    text = str(name or "").strip()
-    if len(text) >= 2 and ((text[0] == "<" and text[-1] == ">") or (text[0] == "{" and text[-1] == "}")):
-        text = text[1:-1].strip()
-    key = text.casefold()
-    if key in _PLACEHOLDER_NAMES:
-        die(2, f"oss: --agent {name!r} is a reserved placeholder name ({key}). Pick a specific name for this agent, for example lane-7 or review-bot.")
+    key = cli_args.placeholder_key(name)
+    if key:
+        die(2, cli_args.placeholder_message(name, key))
 
 
 def load_agent(name):
@@ -223,8 +198,9 @@ def _join_preview(a, mod, ctx, scope, cfg_path, sock, dropin, token_file, notes,
 def cmd_join(a):
     name = a.agent
     reject_placeholder_name(name)
-    if not NAME_RE.match(name or ""):
-        die(2, "oss: --agent must be 2-48 chars of a-z 0-9 _ - and start with a letter or digit")
+    shape = cli_args.name_shape_message(name)
+    if shape:
+        die(2, shape)
     mod = registry()[a.harness]
     scope = a.scope or mod.DEFAULT_SCOPE
     if scope not in mod.SCOPES:
@@ -943,31 +919,10 @@ def cmd_self_install(a):
         die(2, str(e))
 
 
-_CMD_ALIASES = {
-    "diagnose": "doctor",
-    "diag": "doctor",
-    "check": "doctor",
-    "health": "doctor",
-    "statuses": "status",
-    "agents": "status",
-    "list": "status",
-    "ls": "status",
-    "ps": "status",
-    "connect": "join",
-    "register": "join",
-    "add": "join",
-    "disconnect": "leave",
-    "remove": "leave",
-    "rm": "leave",
-    "upgrade": "update",
-    "start": "run",
-    "launch": "run",
-    "exec": "run",
-    "handoff": "capture",
-}
+_CMD_ALIASES = cli_args.CMD_ALIASES
 # Extra words for a mistyped command whose real replacement is more than one step (suggest only; never run anything).
-_JOIN_WORDS = frozenset(("agent", "add", "new", "create", "setup", "init", "onboard", "enroll", "register", "connect"))
-_CMD_HINTS = {"handoff": "`oss capture` reads a harness's history into files, and `oss push` then uploads them to your scope"}
+_JOIN_WORDS = cli_args.JOIN_WORDS
+_CMD_HINTS = cli_args.CMD_HINTS
 
 _HARNESS_ALIASES = {
     "claude": "claude",
@@ -997,19 +952,7 @@ _HARNESS_ALIASES = {
 
 
 def _suggest_command(word, commands):
-    low = word.strip().lower()
-    if low in commands:
-        return low
-    if low in _CMD_ALIASES and _CMD_ALIASES[low] in commands:
-        return _CMD_ALIASES[low]
-    for stem in (low.rstrip("s"), low[:-2] if low.endswith("es") else ""):
-        if stem and stem in commands:
-            return stem
-    candidates = sorted(set(commands) | {k for k, v in _CMD_ALIASES.items() if v in commands})
-    match = difflib.get_close_matches(low, candidates, n=1, cutoff=0.6)
-    if match:
-        return _CMD_ALIASES.get(match[0], match[0])
-    return None
+    return cli_args.suggest_command(word, commands)
 
 
 def _harness_type(allowed):
@@ -1052,42 +995,19 @@ def _option_strings(parser):
 
 
 def _flag_error_msg(parser, bad, cmd=None, top_parser=None, sub_choices=None, raw=None):
-    base = "unrecognized arguments: " + " ".join(bad)
-    first = bad[0].split("=", 1)[0]
-    if cmd and top_parser is not None and first in _option_strings(top_parser):
-        return f"{base}. {first!r} is a top-level flag; did you mean 'oss {first}'?"
+    top_options = _option_strings(top_parser) if cmd and top_parser is not None else None
+    sub_options = None
     if not cmd and sub_choices and raw:
-        target = next((t for t in raw if t in sub_choices), None)
-        if target and first in _option_strings(sub_choices[target]):
-            return f"{base}. Put subcommand options after {target!r}; did you mean 'oss {target} {bad[0]}'?"
-    match = difflib.get_close_matches(first, _option_strings(parser), n=1, cutoff=0.6)
-    help_cmd = f"oss {cmd} --help" if cmd else "oss --help"
-    tail = f" Run '{help_cmd}' for options." if cmd else ""   # the top-level hint line already says it
-    if match:
-        return f"{base}. Did you mean {match[0]!r}?{tail}"
-    return f"{base}.{tail}"
+        sub_options = {name: _option_strings(sp) for name, sp in sub_choices.items()}
+    return cli_args.flag_error_msg(
+        bad, _option_strings(parser), cmd=cmd, top_options=top_options, sub_options=sub_options, raw=raw)
 
 
 def _unknown_flags(parser, tokens):
     """Return unrecognized option tokens in `tokens` before `--`."""
     known = {opt for act in parser._actions for opt in act.option_strings}
     takes_value = {opt for act in parser._actions if act.nargs != 0 for opt in act.option_strings}
-    bad, skip_next = [], False
-    for tok in tokens:
-        if skip_next:
-            skip_next = False
-            continue
-        if tok == "--":
-            break
-        if not tok.startswith("-") or tok == "-":
-            continue
-        flag = tok.split("=", 1)[0]
-        if flag in known or (flag.startswith("--") and sum(k.startswith(flag) for k in known) == 1):
-            if "=" not in tok and flag in takes_value:
-                skip_next = True
-        else:
-            bad.append(tok)
-    return bad
+    return cli_args.unknown_flags(tokens, known, takes_value)
 
 
 def _help_topic_type(sub_choices):
@@ -1161,7 +1081,7 @@ def cmd_help(a):
 
 
 TOP_HINT = "Run 'oss --help' for commands, or 'oss <command> --help'."
-JOIN_EXAMPLE = "oss join --harness claude --agent my-agent-name"
+JOIN_EXAMPLE = cli_args.JOIN_EXAMPLE
 
 
 class _TopParser(argparse.ArgumentParser):
@@ -1200,19 +1120,7 @@ _APPROVE_POINTER = (
 
 def _agent_command_hint(raw, cmd_idx):
     """`oss agent ...` is not a command. Point at `oss join --agent`, and name the token they typed."""
-    tokens = [t for t in raw[cmd_idx + 1:] if t != "--" and not t.startswith("-")]
-    if tokens and tokens[0] in ("add", "new", "create"):
-        tokens = tokens[1:]
-    name = tokens[0] if tokens else None
-    base = ("unknown command 'agent'. Did you mean 'join'? Wiring an agent is "
-            "`oss join --harness HARNESS --agent NAME`, "
-            f"for example `{JOIN_EXAMPLE}`")
-    if not name:
-        return base + ". Run 'oss join --help' for options."
-    tail = f" The name is the --agent value: `oss join --agent {name}`."
-    if not NAME_RE.match(name):
-        tail += " That token is not an agent name: 2-48 chars of a-z 0-9 _ -, starting with a letter or digit."
-    return base + "." + tail + " Run 'oss join --help' for options."
+    return cli_args.agent_command_hint(raw, cmd_idx)
 
 
 def main(argv=None):
@@ -1377,9 +1285,7 @@ def main(argv=None):
     bad_dash = _unicode_dash_flags(raw)
     if bad_dash:   # before the command lookup: a token starting with a long dash would otherwise be taken for the command
         tok, fixed = bad_dash
-        lead = next(c for c in tok if c in _DASHES)
-        p.error(f"unknown option {tok!r}: it starts with {lead!r} (U+{ord(lead):04X} {unicodedata.name(lead, 'DASH')}), not a plain -. "
-                f"Did you mean {fixed.split('=')[0]}? Type two hyphens; autocorrect often turns -- into a long dash.")
+        p.error(cli_args.unicode_dash_message(tok, fixed))
     if not raw:
         def short(h):   # one line each: the first clause of the help
             return textwrap.shorten(re.split(r"[;:(]| \u2014 |\. ", h, 1)[0].strip(), width=72, placeholder="...")
@@ -1405,12 +1311,12 @@ def main(argv=None):
                 p.error(_APPROVE_POINTER)
             if key == "agent":
                 p.error(_agent_command_hint(raw, cmd_idx))
-            cand = "join" if key in _JOIN_WORDS else _suggest_command(bad_cmd, sub.choices)
+            cand = "join" if cli_args.is_join_word(key) else _suggest_command(bad_cmd, sub.choices)
             if cand == "join":
                 p.error(f"unknown command {bad_cmd!r}. Did you mean 'join'? Wiring an agent is `oss join --harness HARNESS --agent NAME`, "
                         f"for example `{JOIN_EXAMPLE}`. Run 'oss join --help' for options.")
             if cand:
-                hint = _CMD_HINTS.get(bad_cmd.strip().lower())
+                hint = cli_args.command_hint(bad_cmd)
                 p.error(f"unknown command {bad_cmd!r}. Did you mean {cand!r}? Run 'oss {cand} --help'." + (f" Note: {hint}." if hint else ""))
             p.error(f"unknown command {bad_cmd!r}")
         if cmd_idx is not None and raw[cmd_idx] in sub.choices:
@@ -1421,9 +1327,9 @@ def main(argv=None):
                 sp = sub.choices[cmd_name]
                 # Before required-argument checks. `run` otherwise keeps unknown flags for the harness, so
                 # `oss run --json` would complain about --agent and never name --json.
-                if any(t == "--json" or t.startswith("--json=") for t in before_dd) and not any(
-                        "--json" in act.option_strings for act in sp._actions):
-                    sp.error("--json is supported only by doctor, status and whoami")
+                rejected = cli_args.json_rejection(cmd_name, before_dd)
+                if rejected:
+                    sp.error(rejected)
                 if cmd_name != "run":
                     sub_bad = _unknown_flags(sp, sub_tokens)
                     if sub_bad:
