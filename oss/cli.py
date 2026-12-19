@@ -535,7 +535,8 @@ def _redact_home(text):
 
 
 def _machine_checks():
-    """What `oss doctor` can say with no agent joined. Informational: none of these is a failure, so the exit code stays 0."""
+    """Notes for a machine with no agent joined. These rows are not failures. No agents joined is a warn from
+    diag.joined_check, and that warn is what makes a bare `oss doctor` exit 1."""
     cfg = paths.global_config().get("daemon_config")
     found = [n for n, m in sorted(registry().items()) if shutil.which(m.binary()[0])]
     return [("oss home", "ok", f"{_redact_home(paths.home())} ({'exists' if paths.home().is_dir() else 'not created yet'})"),

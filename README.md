@@ -54,9 +54,9 @@ oss leave --agent NAME
 
 | Code | When |
 |---|---|
-| 0 | The command succeeded. `oss status` and `oss doctor` with no joined agents also exit 0. |
-| 1 | The command ran, but a check failed, nothing was captured or hydrated, or the environment is not ready. |
-| 2 | Usage or validation: bad or missing arguments, an invalid or placeholder name, a future or unparseable `--since`, a bad path, or a harness that does not match the joined agent. |
+| 0 | The command succeeded. `oss status` with no joined agents also exits 0. `oss doctor` exits 0 only when every check is ok. |
+| 1 | The command ran, but a check warned or failed, nothing was captured or hydrated, or the environment is not ready. No agents joined is a doctor warning: exit 1, and the output names `oss join`. |
+| 2 | Usage or validation: bad or missing arguments, a positional name on `oss doctor` (pass `--agent`), an invalid or placeholder name, a future or unparseable `--since`, a bad path, or a harness that does not match the joined agent. |
 
 ## Your first message
 
