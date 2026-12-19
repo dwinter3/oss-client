@@ -190,7 +190,9 @@ tools/test.sh       the one way to run the tests
 
 ## Running the tests
 
-`tools/test.sh` is the one way to run the tests, for developers, lanes and QA. It runs the suite the way CI does (Python 3.13 where available, the package installed with its dependencies into a repo-local `.venv`, then `python -m unittest discover -s tests`), so a failure there is a real failure, not an environment difference. System `python3` without `cryptography` fails `tests.test_store` at import; do not use it to judge the suite.
+`tools/test.sh` is the one way to run the tests, for developers, lanes and QA. It runs the suite on Python 3.13 where that interpreter is installed (the package installed with its dependencies into a repo-local `.venv`, then `python -m unittest discover -s tests`), so a failure there is a real failure, not an environment difference. System `python3` without `cryptography` fails `tests.test_store` at import; do not use it to judge the suite.
+
+CI tests Python 3.11, 3.12, 3.13 and 3.14; `oss/installer.py` keeps `PY = "3.13"` as the install interpreter.
 
 ```
 tools/test.sh                        # the whole suite
