@@ -1,5 +1,5 @@
 """GRM-22: every --agent rejects an empty or whitespace-only name (exit 2); `oss doctor ghost` points at --agent."""
-import sys, unittest  # noqa: E401
+import os, sys, unittest  # noqa: E401
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -19,6 +19,16 @@ CASES = {
 
 
 class EmptyAgent(Env):
+    def setUp(self):
+        super().setUp()
+        # TEST-FLAKE-01: nothing here may depend on the machine's HOME or the process's cwd (CI runs four of these at once). Both are the test's own.
+        home = self.root / "home"
+        home.mkdir()
+        old_home, old_cwd = os.environ.get("HOME"), os.getcwd()
+        os.environ["HOME"] = str(home)
+        os.chdir(self.root)
+        self.addCleanup(lambda: (os.chdir(old_cwd), os.environ.pop("HOME", None) if old_home is None else os.environ.__setitem__("HOME", old_home)))
+
     def test_empty_and_whitespace_names_are_exit_2_on_every_subcommand(self):
         for name, base in CASES.items():
             for value in ("", " ", "   ", "\t", " \n "):
@@ -48,7 +58,9 @@ class EmptyAgent(Env):
             self.assertIn("type=_agent_name", line)
 
     def test_valid_names_are_unchanged(self):
-        self.assertEqual(self.join("claude", "t-ok", "--share-logs", "no", "--workspace", str(self.root / "p"))[0], 0)
+        rc, out, err = self.join("claude", "t-ok", "--share-logs", "no", "--workspace", str(self.root / "p"))
+        self.assertEqual(rc, 0, f"join exited {rc}\n--- stdout ---\n{out}\n--- stderr ---\n{err}\n--- fake-harness calls ---\n"
+                                f"{self.calls.read_text() if self.calls.exists() else '(none)'}\n--- daemon log ---\n{self.daemon_log[-10:]}")
         rc, out, _ = self.run_cli("doctor", "--agent", "t-ok")
         self.assertIn("oss doctor t-ok", out)
         rc, out, _ = self.run_cli("run", "--harness", "claude", "--agent", "t-ok", "--print")
