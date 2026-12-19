@@ -35,9 +35,9 @@ positional arguments:
                   agent id, tenant); never a token
     who           who is online (today only the web console can say; this
                   prints where and exits 2)
-    update        install a newer signed release (checksum and attestation
-                  checked, stable symlinks flipped, rolled back if it fails);
-                  --rollback returns to the previous version
+    update        install a newer signed release (checksum and cosign
+                  signature checked, stable symlinks flipped, rolled back if
+                  it fails); --rollback returns to the previous version
     self-install  first install from a downloaded wheel into the managed venv
 
 options:

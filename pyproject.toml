@@ -19,6 +19,6 @@ oss-bridged = "oss.bridged:main"
 packages = ["oss", "oss.harness", "oss.viewers", "oss.sync"]
 
 [tool.setuptools.package-data]
-oss = ["ab-reply", "marketplace/.claude-plugin/*", "marketplace/plugins/claude/.claude-plugin/*",
+oss = ["ab-reply", "release_key.pub", "marketplace/.claude-plugin/*", "marketplace/plugins/claude/.claude-plugin/*",
        "marketplace/plugins/claude/bin/*", "marketplace/plugins/claude/hooks/*",
        "marketplace/plugins/claude/skills/*/*"]

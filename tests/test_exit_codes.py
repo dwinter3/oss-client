@@ -11,6 +11,7 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import unittest
 from unittest import mock
 
@@ -53,7 +54,11 @@ def _install_step_fails():
 
 
 @contextlib.contextmanager
-def _release(download=0, wheel=False, sums=False, matching=True, attestation=0):
+def _release(download=0, wheel=False, sums=False, matching=True, attestation=0, sig=True):
+    # REL-PIPE-01: `attestation` is now the fake cosign's exit status; `sig` writes SHA256SUMS.sig beside the sums; the client's release key is a stub file
+    keyfile = Path(tempfile.mkdtemp()) / "release_key.pub"
+    keyfile.write_text("-----BEGIN PUBLIC KEY-----\nstub\n-----END PUBLIC KEY-----\n", encoding="utf-8")
+
     def run(argv, **_kwargs):
         if argv[1:3] == ["release", "download"]:
             if not download:
@@ -64,9 +69,12 @@ def _release(download=0, wheel=False, sums=False, matching=True, attestation=0):
                 if sums:
                     digest = hashlib.sha256(b"fake wheel").hexdigest() if matching else "0" * 64
                     (dest / "SHA256SUMS").write_text(f"{digest}  {name}\n", encoding="utf-8")
+                    if sig:
+                        (dest / "SHA256SUMS.sig").write_text("c2ln\n", encoding="utf-8")
             return subprocess.CompletedProcess(argv, download, stdout="", stderr="network down")
         return subprocess.CompletedProcess(argv, attestation, stdout="", stderr="attestation mismatch")
     with mock.patch("oss.installer.shutil.which", return_value="/fake/gh"), \
+         mock.patch("oss.installer.RELEASE_KEY", keyfile), \
          mock.patch("oss.installer.subprocess.run", side_effect=run):
         yield
 
@@ -232,6 +240,8 @@ class ExitCodeTable(Env):
             ("network failed", 1, ("update",), "release download failed", lambda: _release(download=1)),
             ("no single wheel", 1, ("update",), "no single wheel", _release),
             ("missing checksums", 1, ("update",), "no SHA256SUMS", lambda: _release(wheel=True)),
+            ("missing signature", 1, ("update",), "no SHA256SUMS.sig", lambda: _release(wheel=True, sums=True, sig=False)),
+            ("bad signature", 1, ("update",), "signature does not verify", lambda: _release(wheel=True, sums=True, attestation=1)),
             ("checksum mismatch", 1, ("update",), "sha256 mismatch", lambda: _release(wheel=True, sums=True, matching=False)),
             ("install smoke failed", 1, ("self-install", "--wheel", str(wheel)), "smoke test failed", lambda: _smoke(False)),
             ("update smoke failed", 1, ("update", "--from", str(wheel)), "rolled back", lambda: _smoke(False)),

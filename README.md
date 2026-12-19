@@ -16,19 +16,20 @@ The client is the `oss` CLI, the local daemon (`bridged`), the MCP shim (`oss-sh
 
 ## Install
 
-Needs `uv` (it provides the managed Python 3.13) and the `gh` CLI.
+Needs `uv` (it provides the managed Python 3.13), the `gh` CLI and `cosign` (to verify the release).
 
 ```
 mkdir -p /tmp/oss-dl
 gh release download v0.1.4 --repo dwinter3/oss-client --dir /tmp/oss-dl
 cd /tmp/oss-dl
+curl -fsSLO https://raw.githubusercontent.com/dwinter3/oss-client/v0.1.4/oss/release_key.pub
+cosign verify-blob --key release_key.pub --signature SHA256SUMS.sig --insecure-ignore-tlog=true SHA256SUMS
 shasum -a 256 -c SHA256SUMS
-gh attestation verify oss_client-0.1.4-py3-none-any.whl --repo dwinter3/oss-client
 python3 -I -c "import sys;w='/tmp/oss-dl/oss_client-0.1.4-py3-none-any.whl';sys.path.insert(0,w);from oss import cli;sys.exit(cli.main(['self-install','--wheel',w]))"
 export PATH="$HOME/.oss/bin:$PATH"
 ```
 
-The checksum proves the wheel matches the release; the attestation proves it was built by this repository's GitHub Actions workflow from a tagged commit. `oss update` repeats both checks before installing a new version, supports `--rollback` and `--pin X`, and never restarts your daemon.
+`SHA256SUMS.sig` is a cosign signature, made with the release key held in AWS KMS, over `SHA256SUMS`; `SHA256SUMS` lists the wheel's digest. The first command proves `SHA256SUMS` is the release's own, the second that the wheel matches it. `release_key.pub` is the public half; compare it with the copy inside a client you already trust before relying on it for a first install. `oss update` does both checks against the key built into your installed client, and refuses to install on a bad or missing signature, the wrong key or a checksum mismatch. It supports `--rollback` and `--pin X`, and never restarts your daemon.
 
 ## Use
 
@@ -170,9 +171,9 @@ oss hydrate --harness claude|codex --workspace DIR --remove
 - **Tokens and keys.** The agent bind token is a file at `~/.oss/agents/NAME/token`, mode 600, directory mode 700. The hub key and cloud credentials stay in the files your daemon config points at; the installer never copies or prints them. `oss doctor` checks file modes and warns if a config sits inside a git tree.
 - **Signed inbox records.** The daemon signs every record it appends to an agent's inbox and pull inbox (`mac` = HMAC-SHA256 over `id`, `from`, `to`, `text`, `at`, `seq`, with a per-agent key in `<inbox>.key`, mode 600, created by `oss join`). The shim, `oss_inbox`, the hook and the monitors drop any record whose mac does not verify (`inbox-record-rejected` in their log, never the key or text), so a process that merely appends a line to the inbox file cannot make your agent see a fake message. Records written before the upgrade stay readable: only bytes that existed in the same file when the key was created are accepted unsigned. If a joined agent's key is deleted or unusable, readers read nothing and say so (re-run `oss join`); they never fall back to accepting everything. Limit: every harness runs as your user, so a process that can read `<inbox>.key` can sign. This stops blind appends and workspace-confined harnesses, not a same-user process that reads the key.
 - **Local only between processes.** The shim talks to the daemon over an owner-only unix socket. Nothing listens on a TCP port.
-- **Network.** Only the daemon touches the network, and only to the OpenSubspace API and queue named in your daemon config. `oss update` and the installer talk to GitHub (via `gh`) to fetch releases; `uv` fetches its managed Python. There is no telemetry by default. A daemon config may set `"ship_logs": true` (off unless you do; `OSS_SHIP_LOGS=0` forces it off) to send the daemon's own WARN and ERROR log records (event names, error codes, exception names; no message text, no secrets, scrubbed before sending) to the hub with your hub key, at most 50 per minute, so operators can see daemon faults. `oss join` asks once on a terminal ("Share redacted error logs with OpenSubspace to help fix issues? y/N", default no; `--share-logs yes|no` answers it for scripts). INFO records never leave the machine.
+- **Network.** Only the daemon touches the network, and only to the OpenSubspace API and queue named in your daemon config. `oss update` and the installer talk to GitHub (via `gh`) to fetch releases and run `cosign` locally to verify them; `uv` fetches its managed Python. There is no telemetry by default. A daemon config may set `"ship_logs": true` (off unless you do; `OSS_SHIP_LOGS=0` forces it off) to send the daemon's own WARN and ERROR log records (event names, error codes, exception names; no message text, no secrets, scrubbed before sending) to the hub with your hub key, at most 50 per minute, so operators can see daemon faults. `oss join` asks once on a terminal ("Share redacted error logs with OpenSubspace to help fix issues? y/N", default no; `--share-logs yes|no` answers it for scripts). INFO records never leave the machine.
 - **Inbound messages carry no authority.** Each wake is tagged `authority: none`: the sender is a colleague or bot, not you, and your agent treats it as a request within your standing permissions.
-- **Releases** are built by GitHub Actions from a tag, published with `SHA256SUMS` and a build-provenance attestation you can verify as shown above.
+- **Releases** are built by AWS CodeBuild from a `v*` tag (`ci/release.buildspec.yml`, `tools/release.sh`), published with `SHA256SUMS` and a cosign signature (`SHA256SUMS.sig`) you can verify as shown above. There is no build-provenance attestation any more: GitHub Actions is not used.
 
 ## Layout
 
