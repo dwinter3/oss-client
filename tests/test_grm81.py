@@ -68,7 +68,8 @@ class Grm81(Env):
     def test_help_and_readme_match_the_contract(self):
         _, doctor_help, _ = self.run_cli("doctor", "--help")
         self.assertIn("usage: oss doctor [-h] [--agent AGENT] [--json]", doctor_help)
-        self.assertIn("including no agents joined yet, which prints the next command", doctor_help)
+        doctor_flat = " ".join(doctor_help.split())
+        self.assertIn("including no agents joined yet, which prints the next command", doctor_flat)
         _, top, _ = self.run_cli("--help")
         flat = " ".join(top.split())
         self.assertIn("doctor [--agent NAME] [--json]", flat)

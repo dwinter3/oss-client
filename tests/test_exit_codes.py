@@ -141,7 +141,7 @@ class ExitCodeTable(Env):
             _row("doctor", 2, ("doctor", "--agent", "agent_name"), "placeholder"),
             _row("help", 0, ("--help",), "No separate exit 3"),
             _row("help", 2, ("help", "no-such-topic"), "invalid choice"),
-            _row("status", 0, ("status",), "no agents joined"),
+            _row("status", 0, ("status",), "No agents joined on this machine. Next: oss join"),
             _row("status", 2, ("status", "--bogus"), "unrecognized arguments"),
             _row("join", 0, ("join", "--harness", "opencode", "--agent", "lane-ok", "--session", "ses_ok",
                              "--workspace", str(root / "ok"), "--daemon-config", dc, "--user-home", uh),
