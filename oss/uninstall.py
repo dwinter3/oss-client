@@ -4,7 +4,8 @@ uninstall: a Python port of the anchored set in agent-bridge cloud/install/unins
 the client wheel and must not be fetched and piped to a shell, so the same set is reimplemented here). Only these are
 ever touched, each only when it is a plain file or directory (never a symlink to somewhere else):
 
-    $OSS_HOME (default ~/.oss)               state, agents, versions, bin (needs an OSS marker inside)
+    $OSS_HOME (default ~/.oss)               state, agents, versions, bin (needs a file oss wrote: bin/oss-shim,
+                                             agents/*/agent.json, state.json or config.json with daemon_config)
     ~/.local/share/oss                       the curl|sh managed venv
     ~/.local/bin/oss                         only when it points into one of the two trees above
     ~/Library/LaunchAgents/{com,dev}.opensubspace.*.plist, oss.*.plist, oss-*.plist   (anchored, never *oss*)
@@ -19,7 +20,6 @@ from pathlib import Path
 from . import paths
 
 CONSOLE_URL = "https://live.opensubspace.dev"
-OSS_MARKERS = ("agents", "versions", "state.json", "config.json", "bin")
 PLIST_PATTERNS = ("com.opensubspace.*.plist", "dev.opensubspace.*.plist", "oss.*.plist", "oss-*.plist")
 UNIT_PATTERNS = ("oss.service", "oss-*.service")
 
@@ -52,7 +52,23 @@ def _oss_home_ok(h):
     rh = Path(os.path.realpath(h))
     if h.is_symlink() or not h.is_dir() or rh == home or rh in home.parents or rh == Path(rh.anchor):
         return False
-    return any((h / m).exists() for m in OSS_MARKERS)
+    return _has_oss_marker(h)
+
+
+def _has_oss_marker(h):
+    """Only files that oss itself writes count, never a bare bin/, versions/, agents/ or config.json: an OSS_HOME that
+    points at an ordinary directory (say ~/Projects, which may well hold bin/ and config.json) must never be removed."""
+    shim = h / "bin" / "oss-shim"
+    if shim.is_symlink() or shim.is_file():
+        return True
+    ag = h / "agents"
+    if _plain_dir(ag) and any(ag.glob("*/agent.json")):
+        return True
+    st = paths.read_json(h / "state.json")
+    if isinstance(st, dict) and "current" in st and isinstance(st.get("previous", []), list):
+        return True
+    cfg = paths.read_json(h / "config.json")
+    return isinstance(cfg, dict) and "daemon_config" in cfg
 
 
 def plan(purge=False):

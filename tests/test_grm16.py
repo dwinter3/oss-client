@@ -44,7 +44,7 @@ class Base(unittest.TestCase):
             else:
                 p.parent.mkdir(parents=True, exist_ok=True)
                 if not p.exists():
-                    p.write_text("x")
+                    p.write_text('{"current": "1", "previous": []}' if p.name == "state.json" else "x")
         shim = h / ".local/bin/oss"
         shim.symlink_to(h / ".local/share/oss/venv/bin/oss")
         self.shim = shim
@@ -177,3 +177,34 @@ class HelpText(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class OssHomeMarker(unittest.TestCase):
+    """An OSS_HOME that points at an ordinary directory is never removed, whatever generic names it holds."""
+
+    def test_a_generic_directory_with_bin_and_config_json_is_refused(self):
+        with tempfile.TemporaryDirectory() as t:
+            home = Path(os.path.realpath(t)) / "home"
+            proj = home / "Projects"
+            for d in ("bin", "versions", "agents"):
+                (proj / d).mkdir(parents=True)
+            (proj / "config.json").write_text("{}")
+            (proj / "state.json").write_text('{"name": "my-app"}')
+            (proj / "bin" / "build.sh").write_text("x")
+            with mock.patch.dict(os.environ, {"HOME": str(home), "OSS_HOME": str(proj)}):
+                self.assertFalse(uninstall._oss_home_ok(proj))
+                self.assertNotIn(("tree", proj), uninstall.plan())
+
+    def test_each_file_oss_writes_is_enough(self):
+        with tempfile.TemporaryDirectory() as t:
+            home = Path(os.path.realpath(t)) / "home"
+            cases = {"shim": lambda h: (h / "bin").mkdir(parents=True) or (h / "bin" / "oss-shim").write_text("x"),
+                     "agent": lambda h: (h / "agents" / "a").mkdir(parents=True) or (h / "agents" / "a" / "agent.json").write_text("{}"),
+                     "state": lambda h: h.mkdir(parents=True) or (h / "state.json").write_text('{"current": null, "previous": []}'),
+                     "config": lambda h: h.mkdir(parents=True) or (h / "config.json").write_text('{"daemon_config": "/x"}')}
+            for name, make in cases.items():
+                h = home / f".oss-{name}"
+                make(h)
+                with mock.patch.dict(os.environ, {"HOME": str(home), "OSS_HOME": str(h)}):
+                    self.assertTrue(uninstall._oss_home_ok(h), name)
+
