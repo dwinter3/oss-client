@@ -1,6 +1,5 @@
 # CI-AWS: oss-client "ci" check. tools/ci-matrix.sh runs the leak-gated suite on Python 3.11,
-# 3.12, 3.13 and 3.14 at the same time. The release job (tag push, cosign, attestations) needs
-# GitHub OIDC and stays out of this build.
+# 3.12, 3.13 and 3.14 at the same time. This build only tests; releases are ci/release.buildspec.yml.
 version: 0.2
 env:
   variables:

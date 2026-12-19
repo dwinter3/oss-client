@@ -12,6 +12,9 @@ from . import __version__, paths
 
 PY = "3.13"
 KEEP = 3
+# REL-PIPE-01: releases are signed (cosign, KMS key) over SHA256SUMS, which lists the wheel's digest. The matching public key ships inside the
+# client, so a client verifies the next release with a key it already trusts. No key file, no verified release (fail closed).
+RELEASE_KEY = Path(__file__).with_name("release_key.pub")
 
 
 class UsageError(Exception):
@@ -142,27 +145,61 @@ def self_install(a):
     return 0
 
 
+def _parse_sums(text):
+    """{filename: sha256} from a SHA256SUMS file. Any line that is not `<64 hex>  <name>`, or a name listed twice, rejects the whole file."""
+    out = {}
+    for ln in text.splitlines():
+        m = re.fullmatch(r"([0-9a-f]{64}) [ *]([^/\\\s][^/\\]*)", ln)
+        if not m or m.group(2) in out:
+            raise SystemExit("oss: SHA256SUMS is malformed; not installing")
+        out[m.group(2)] = m.group(1)
+    return out
+
+
+def _verify_signature(sums, sig):
+    """cosign verify-blob of SHA256SUMS against the public key built into this client. Fails closed on everything."""
+    key = RELEASE_KEY
+    try:
+        has_key = key.is_file() and "BEGIN PUBLIC KEY" in key.read_text()
+    except OSError:
+        has_key = False
+    if not has_key:
+        raise SystemExit("oss: this client has no release public key; refusing a release it cannot verify (or pass --from <wheel>)")
+    cosign = shutil.which("cosign")
+    if not cosign:
+        raise SystemExit("oss: cosign is required to verify a release (https://docs.sigstore.dev/cosign/); or pass --from <wheel>")
+    try:
+        r = subprocess.run([cosign, "verify-blob", "--key", str(key), "--signature", str(sig), "--insecure-ignore-tlog=true", str(sums)],
+                           capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        raise SystemExit("oss: cosign could not run; refusing an unverified release") from None
+    if r.returncode != 0:
+        raise SystemExit("oss: the release signature does not verify against this client's release key "
+                         "(a bad or forged signature, the wrong key, or a changed SHA256SUMS); not installing")
+
+
 def _download(repo, tag, dest):
     gh = shutil.which("gh")
     if not gh:
         raise SystemExit("oss: gh is required to fetch a release; or pass --from <wheel>")
     argv = [gh, "release", "download", *([tag] if tag else []), "--repo", repo, "--dir", str(dest),
-            "--pattern", "oss_client-*.whl", "--pattern", "SHA256SUMS"]
+            "--pattern", "oss_client-*.whl", "--pattern", "SHA256SUMS", "--pattern", "SHA256SUMS.sig"]
     r = subprocess.run(argv, capture_output=True, text=True)
     if r.returncode:
         raise SystemExit(f"oss: release download failed: {r.stderr.strip()[-200:]}")
     wheels = list(Path(dest).glob("oss_client-*.whl"))
     if len(wheels) != 1:
         raise SystemExit("oss: release has no single wheel asset")
-    sums = Path(dest) / "SHA256SUMS"
+    sums, sig = Path(dest) / "SHA256SUMS", Path(dest) / "SHA256SUMS.sig"
     if not sums.is_file():
         raise SystemExit("oss: release has no SHA256SUMS; refusing an unchecked artifact")
-    want = {ln.split()[1].lstrip("*"): ln.split()[0] for ln in sums.read_text().splitlines() if len(ln.split()) == 2}
-    if want.get(wheels[0].name) != sha256(wheels[0]):
+    if not sig.is_file():
+        raise SystemExit("oss: release has no SHA256SUMS.sig; refusing an unsigned release")
+    _verify_signature(sums, sig)                                   # the signature covers the digests...
+    want = _parse_sums(sums.read_text()).get(wheels[0].name)       # ...and the digests cover the wheel
+    if want is None or want != sha256(wheels[0]):
         raise SystemExit("oss: sha256 mismatch for the release wheel; not installing")
-    if shutil.which("gh"):   # provenance
-        r = subprocess.run([gh, "attestation", "verify", str(wheels[0]), "--repo", repo], capture_output=True, text=True)
-        print("attestation: verified" if r.returncode == 0 else "attestation: not verifiable for this repo (sha256 still checked)")
+    print("signature: verified (cosign); sha256: matches")
     return wheels[0]
 
 
