@@ -135,8 +135,8 @@ class ExitCodeTable(Env):
             self.assertEqual(rc, 0, out + err)
 
         rows = [
-            # doctor with zero agents exits 0. Keep this first (see module docstring).
-            _row("doctor", 0, ("doctor",), "no agents joined"),
+            # doctor with zero agents exits 1 (GRM-74: no agents is a warn, and it names the next command). Keep this first.
+            _row("doctor", 1, ("doctor",), "no agents joined"),
             _row("doctor", 1, ("doctor", "--agent", "lane-missing"), "no agent.json"),
             _row("doctor", 2, ("doctor", "--agent", "agent_name"), "placeholder"),
             _row("help", 0, ("--help",), "No separate exit 3"),
@@ -146,6 +146,7 @@ class ExitCodeTable(Env):
             _row("join", 0, ("join", "--harness", "opencode", "--agent", "lane-ok", "--session", "ses_ok",
                              "--workspace", str(root / "ok"), "--daemon-config", dc, "--user-home", uh),
                  "oss join lane-ok"),
+            _row("doctor", 0, ("doctor", "--agent", "lane-ok"), "result: green"),
             _row("join", 1, ("join", "--harness", "opencode", "--agent", "hand-wired", "--session", "s",
                              "--daemon-config", dc, "--user-home", uh),
                  "wired by hand"),
@@ -194,7 +195,7 @@ class ExitCodeTable(Env):
             _row("self-install", 1, ("self-install", "--wheel", wheel), "smoke test failed", cm=lambda: _smoke(False)),
             _row("self-install", 2, ("self-install",), "required: --wheel"),
         ]
-        self.assertEqual(rows[0][:2], ("doctor", 0))
+        self.assertEqual(rows[0][:2], ("doctor", 1))
         seen = set()
         for cmd, code, argv, needle, before, cm in rows:
             seen.add((cmd, code))

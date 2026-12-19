@@ -31,7 +31,7 @@ class DoctorJsonTests(Env):
         rc_json, out_json, err_json = self.run_cli("doctor", "--json")
 
         self.assertEqual(rc_json, rc_plain)
-        self.assertEqual(rc_json, 0, err_json)
+        self.assertEqual(rc_json, 1, err_json)   # GRM-74: no agents is a warn, so exit 1
         self.assertEqual(err_json, "")
         self.assertIn("agents=none", out_plain)
 
@@ -40,10 +40,13 @@ class DoctorJsonTests(Env):
         self.assertEqual(data["version"], __version__)
         self.assertEqual(data["home"], "~/.oss")
         self.assertEqual(data["agents"], [])
-        # GRM-05: zero agents still reports the machine-level checks (all informational, none failing)
-        self.assertEqual([c["name"] for c in data["checks"]], ["oss home", "daemon config", "harnesses found"])
-        self.assertTrue(all(c["ok"] is True for c in data["checks"]))
-        self.assertIs(data["ok"], True)
+        # GRM-74: zero agents still runs every machine-level check; none is a hard failure, joined agents warns
+        self.assertEqual([c["name"] for c in data["checks"]],
+                         ["install version", "oss home", "managed venv", "shim", "PATH", "daemon config", "daemon socket", "hub",
+                          "joined agents", "harnesses found"])
+        self.assertNotIn("fail", [c["status"] for c in data["checks"]])
+        self.assertIn("oss join --harness", next(c for c in data["checks"] if c["name"] == "joined agents")["detail"])
+        self.assertIs(data["ok"], False)
         self.assertNotIn(str(fake_home), out_json)
         self.assertNotIn(str(fake_home.resolve()), out_json)
 
@@ -64,7 +67,7 @@ class DoctorJsonTests(Env):
         self.assertIs(data["ok"], True)
         self.assertGreater(len(data["checks"]), 0)
         for chk in data["checks"]:
-            self.assertTrue({"name", "ok", "detail"}.issubset(chk.keys()), chk)
+            self.assertTrue({"name", "status", "ok", "detail"}.issubset(chk.keys()), chk)
             self.assertIsInstance(chk["name"], str)
             self.assertIsInstance(chk["ok"], bool)
             self.assertIsInstance(chk["detail"], str)
@@ -78,7 +81,7 @@ class DoctorJsonTests(Env):
         self.assertEqual(one["agents"], ["t-doc"])
         self.assertIs(one["ok"], True)
         for chk in one["checks"]:
-            self.assertEqual(set(chk.keys()), {"name", "ok", "detail"})
+            self.assertEqual(set(chk.keys()), {"name", "status", "ok", "detail"})
 
     def test_doctor_json_with_failing_agent_matches_nonzero_exit_code(self):
         rc_j, out_j, err_j = self.join("opencode", "t-bad", "--session", "ses_bad", "--workspace", str(self.root / "pbad"))
@@ -100,7 +103,7 @@ class DoctorJsonTests(Env):
         # Zero agents: both emit valid JSON with matching version and empty agents list
         rc_d0, out_d0, err_d0 = self.run_cli("doctor", "--json")
         rc_s0, out_s0, err_s0 = self.run_cli("status", "--json")
-        self.assertEqual((rc_d0, rc_s0), (0, 0), err_d0 + err_s0)
+        self.assertEqual((rc_d0, rc_s0), (1, 0), err_d0 + err_s0)
         d0, s0 = json.loads(out_d0), json.loads(out_s0)
         self.assertEqual(d0["version"], s0["version"])
         self.assertEqual(d0["agents"], [])

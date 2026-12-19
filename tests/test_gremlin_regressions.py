@@ -16,7 +16,7 @@ ROWS = [
     ("GRM-61", 0, (("-v",),), "oss "),
     ("GRM-58", 0, (("status", "--json"),), '"agents": []'),
     ("GRM-67", 0, (("status", "--compact"),), "no agents joined on this machine"),
-    ("GRM-72", 0, (("doctor", "--json"),), '"agents": []'),
+    ("GRM-72", 1, (("doctor", "--json"),), '"agents": []'),
     ("GRM-59", 2, (("doctor", "--bogus"),), "usage: oss doctor"),
     ("GRM-69", 2, (("status", "--bogus"),), "usage: oss status"),
     ("GRM-60", 1, (("join", "--harness", "kimi", "--agent", "bob", "--dry-run"),), "no daemon config"),
