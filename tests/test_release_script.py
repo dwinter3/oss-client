@@ -151,7 +151,10 @@ class ReleaseBuildspec(unittest.TestCase):
     def test_the_script_is_posix_sh_and_syntax_checks(self):
         r = subprocess.run(["sh", "-n", str(ROOT / "tools" / "release.sh")], capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertTrue(os.access(ROOT / "tools" / "release.sh", os.X_OK))
+        # The buildspec runs it through `sh`, so the file mode is irrelevant. ci-matrix copies the tree and drops the
+        # executable bit, so os.access(X_OK) was true locally and false in CI.
+        buildspec = (ROOT / "ci" / "release.buildspec.yml").read_text()
+        self.assertIn("sh tools/release.sh", buildspec)
 
 
 if __name__ == "__main__":
