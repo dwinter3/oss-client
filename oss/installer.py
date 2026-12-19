@@ -12,6 +12,7 @@ from . import __version__, paths
 
 PY = "3.13"
 KEEP = 3
+ATTESTED_REPOS = frozenset({"dwinter3/oss-client"})
 
 
 class UsageError(Exception):
@@ -160,9 +161,17 @@ def _download(repo, tag, dest):
     want = {ln.split()[1].lstrip("*"): ln.split()[0] for ln in sums.read_text().splitlines() if len(ln.split()) == 2}
     if want.get(wheels[0].name) != sha256(wheels[0]):
         raise SystemExit("oss: sha256 mismatch for the release wheel; not installing")
-    if shutil.which("gh"):   # provenance
-        r = subprocess.run([gh, "attestation", "verify", str(wheels[0]), "--repo", repo], capture_output=True, text=True)
-        print("attestation: verified" if r.returncode == 0 else "attestation: not verifiable for this repo (sha256 still checked)")
+    gh = shutil.which("gh")
+    if not gh:
+        print("gh not found; skipping attestation check (sha256 verified). Install gh to verify provenance", file=sys.stderr)
+        return wheels[0]
+    r = subprocess.run([gh, "attestation", "verify", str(wheels[0]), "--repo", repo], capture_output=True, text=True)
+    if r.returncode == 0:
+        print("attestation: verified")
+    elif repo.casefold() in ATTESTED_REPOS:
+        raise SystemExit(f"attestation verification failed for {repo}; not installing")
+    else:
+        print(f"attestation: not verifiable for {repo} (sha256 verified); continuing without provenance", file=sys.stderr)
     return wheels[0]
 
 
