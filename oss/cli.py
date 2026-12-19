@@ -1,5 +1,5 @@
 """oss: join / leave / doctor / run / status / capture / hydrate / update. Deterministic: no model calls anywhere in this file."""
-import argparse, difflib, json, os, re, shutil, subprocess, sys, time, unicodedata
+import argparse, difflib, json, os, re, shutil, subprocess, sys, time, unicodedata, urllib.parse
 from pathlib import Path
 
 from . import __version__, bridged, files, paths
@@ -79,7 +79,8 @@ def clean_agent_name(value):
                 fix = "remove it; names use only a-z 0-9 _ - (quotes around the whole name are fine and are stripped)"
             else:
                 fix = "delete it, or use - between words"
-            raise argparse.ArgumentTypeError(f"--agent has {ch!r} (U+{ord(ch):04X} {nm}) at position {i + 1}; {fix}")
+            hint = " Smart quotes typed; use plain characters." if ch in _QUOTES and ch not in "\"'`" else ""
+            raise argparse.ArgumentTypeError(f"--agent has {ch!r} (U+{ord(ch):04X} {nm}) at position {i + 1}; {fix}.{hint}")
     return s
 
 
@@ -178,7 +179,7 @@ def _edit_summary(e, ctx):
     return f"would run: {e.get('what', e['type'])}"
 
 
-def _join_preview(a, mod, ctx, scope, cfg_path, sock, dropin, token_file, notes):
+def _join_preview(a, mod, ctx, scope, cfg_path, sock, dropin, token_file, notes, cfg=None):
     """`oss join --dry-run`: the harness writers run for real against a recording sandbox (files.DRY), so a join-twice conflict
     or an unreadable config is found here exactly as a real join would find it, and nothing is written."""
     name = ctx.name
@@ -194,6 +195,12 @@ def _join_preview(a, mod, ctx, scope, cfg_path, sock, dropin, token_file, notes)
     finally:
         files.DRY = None
     say(f"oss join (dry run): {name} on {a.harness}, wake={mod.WAKE}")
+    say(f"  plan: harness {a.harness}, agent {name}, scope {scope}, workspace {_pretty(ctx.workspace, ctx)}")
+    if cfg_path:
+        host = urllib.parse.urlparse(str((cfg or {}).get("store_api") or "")).hostname
+        say(f"  daemon config: would use {_pretty(cfg_path, ctx)}" + (f"; hub {host}" if host else "; its hub host is read from it when you join"))
+    else:
+        say("  daemon config: none yet, so the hub host is not known; `oss join` reads it from bridged.json (--daemon-config PATH)")
     if (ctx.agent_dir / "agent.json").is_file():
         say(f"  {name} is already joined here; joining again refreshes it (use --replace to overwrite a differing oss entry)")
     for e in probe.manifest:
@@ -209,7 +216,7 @@ def _join_preview(a, mod, ctx, scope, cfg_path, sock, dropin, token_file, notes)
         say(f"  note: {n}")
     if not cfg_path:
         say("  " + paths.NO_DAEMON_CONFIG.replace("oss: ", "", 1))
-    say("  dry run: nothing was written")
+    say("  dry run: nothing was written (no changes made). Exit 0 means the plan is valid; a real join would run exactly this.")
     return 0
 
 
@@ -274,7 +281,7 @@ def cmd_join(a):
     dropin = (bridged.agents_dir(cfg, cfg_path) if cfg_path else Path("agents.d")) / f"{name}.json"
     token_file = adir / "token"
     if a.dry_run:
-        return _join_preview(a, mod, ctx, scope, cfg_path, sock, dropin, token_file, notes)
+        return _join_preview(a, mod, ctx, scope, cfg_path, sock, dropin, token_file, notes, cfg)
     say(f"oss join {name} ({a.harness}, wake={mod.WAKE})")
     ask_share_logs(a, cfg_path, cfg)
     existed = (adir / "agent.json").is_file()   # a re-join must never destroy what already works
@@ -1184,7 +1191,8 @@ def main(argv=None):
     j.add_argument("--daemon-config", help="the daemon's bridged.json (remembered after the first use)")
     j.add_argument("--share-logs", choices=("yes", "no"), help="answer the log-sharing question without a prompt (default: ask on a terminal, otherwise off)")
     j.add_argument("--replace", action="store_true", help="overwrite an existing differing oss entry")
-    j.add_argument("--dry-run", action="store_true", help="show what would be written and change nothing")
+    j.add_argument("--dry-run", action="store_true", help="print the plan (harness, agent, workspace, daemon config and hub host, files it would write) and change nothing; "
+                   "exit 0 if the plan is valid, 2 for a bad name or option, 1 if a real join would stop (a conflict, or a missing daemon config file)")
     j.add_argument("--code", help=argparse.SUPPRESS)           # hidden until the hub can hand the client a key (ONBOARD-02j)
     j.add_argument("--registry-url", help=argparse.SUPPRESS)
     j.add_argument("--user-home", help=argparse.SUPPRESS)
