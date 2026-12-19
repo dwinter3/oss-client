@@ -712,7 +712,10 @@ _CMD_ALIASES = {
     "start": "run",
     "launch": "run",
     "exec": "run",
+    "handoff": "capture",
 }
+# Extra words for a mistyped command whose real replacement is more than one step (suggest only; never run anything).
+_CMD_HINTS = {"handoff": "`oss capture` reads a harness's history into files, and `oss push` then uploads them to your scope"}
 
 _HARNESS_ALIASES = {
     "claude": "claude",
@@ -878,7 +881,7 @@ def main(argv=None):
     p = argparse.ArgumentParser(prog="oss", description=helptopics.ABOUT + " This command installs and checks the client; the client is free to install.")
     p.add_argument("--version", action="version", version=f"oss {__version__}")
     p.formatter_class = argparse.RawDescriptionHelpFormatter
-    p.epilog = (p.epilog + "\n\n" if p.epilog else "") + helptopics.MESSAGING_EPILOG
+    p.epilog = (p.epilog + "\n\n" if p.epilog else "") + helptopics.MESSAGING_EPILOG + "\n\n" + helptopics.COMMON_OPTIONS
     sub = p.add_subparsers(dest="cmd", required=True)
     hp = sub.add_parser("help", help="help topics: `oss help messaging` says where send, reply, inbox, search and the rest live")
     hp.add_argument("topic", nargs="?", type=_help_topic_type(sub.choices),
@@ -899,9 +902,9 @@ def main(argv=None):
     j.add_argument("--dry-run", action="store_true", help="show what would be written and change nothing")
     j.add_argument("--user-home", help=argparse.SUPPRESS)
     j.set_defaults(fn=cmd_join)
-    l = sub.add_parser("leave", help="undo join exactly: config edits, drop-in, binding")
-    l.add_argument("--agent", type=_agent_name, required=True, help="the agent name given to `oss join`; see `oss status` for the agents joined here")
-    l.add_argument("--keep-binding", action="store_true", help="undo the config edits and drop-in but keep the agent's binding and token, so a later `oss join` reuses the same identity")
+    l = sub.add_parser("leave", help=helptopics.LEAVE_HELP, description=helptopics.LEAVE_DESCRIPTION)
+    l.add_argument("--agent", type=_agent_name, required=True, help="the agent to remove, as named in `oss join` (`oss status` lists the agents joined on this machine)")
+    l.add_argument("--keep-binding", action="store_true", help="keep the agent's hub binding and token file, so a later `oss join` of the same name reuses them; the harness config edits and the daemon drop-in are still undone and its settings file (agent.json) is removed")
     l.set_defaults(fn=cmd_leave)
     d = sub.add_parser("doctor", help="health checks, nonzero exit on any failure")
     d.add_argument("--agent", type=_agent_name, help="check only this agent (default: every agent joined on this machine)")
@@ -968,13 +971,13 @@ def main(argv=None):
             sp.add_argument("--type", help="only this record type")
             sp.add_argument("--since", help="only records created at or after this ISO time")
             sp.set_defaults(fn=cmd_pull)
-    u = sub.add_parser("update", help="install a new signed release, flip the stable symlinks, roll back on failure")
+    u = sub.add_parser("update", help=helptopics.UPDATE_HELP)
     u.add_argument("--from", dest="source", help="a local wheel; default: latest GitHub release of --repo")
     u.add_argument("--repo", default="dwinter3/oss-client", help="GitHub repository to fetch releases from (default: %(default)s)")
     u.add_argument("--tag", help="install this release tag instead of the latest, to move to an older or newer version")
-    u.add_argument("--rollback", action="store_true", help="go back to the previously installed version (kept side by side); no download")
-    u.add_argument("--pin", help="stay on this version; update becomes a no-op")
-    u.add_argument("--unpin", action="store_true", help="remove the pin so `oss update` follows releases again")
+    u.add_argument("--rollback", action="store_true", help="switch back to the previously installed version, which is kept side by side; nothing is downloaded, and it reports an error if there is no previous version")
+    u.add_argument("--pin", metavar="VERSION", help="record VERSION as pinned: `oss update` then does nothing (unless --from or --tag is given) until --unpin; it does not install VERSION")
+    u.add_argument("--unpin", action="store_true", help="remove the pin set by --pin, so `oss update` installs new releases again")
     u.set_defaults(fn=cmd_update)
     si = sub.add_parser("self-install", help="first install from a wheel (run via PYTHONPATH=<wheel>)")
     si.add_argument("--wheel", required=True, help="path to the downloaded oss_client wheel to install from")
@@ -994,7 +997,8 @@ def main(argv=None):
             bad_cmd = raw[cmd_idx]
             cand = _suggest_command(bad_cmd, sub.choices)
             if cand:
-                p.error(f"unknown command {bad_cmd!r}. Did you mean {cand!r}? Run 'oss {cand} --help' or 'oss --help'.")
+                hint = _CMD_HINTS.get(bad_cmd.strip().lower())
+                p.error(f"unknown command {bad_cmd!r}. Did you mean {cand!r}? Run 'oss {cand} --help' or 'oss --help'." + (f" Note: {hint}." if hint else ""))
             p.error(f"unknown command {bad_cmd!r}. Run 'oss --help' to list available commands.")
         if cmd_idx is not None and raw[cmd_idx] in sub.choices and raw[cmd_idx] != "run":
             sub_tokens = raw[cmd_idx + 1:]

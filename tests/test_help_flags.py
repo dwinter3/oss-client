@@ -67,11 +67,11 @@ class FlagHelp(unittest.TestCase):
         join = helptext_of("join", "--help")
         for want in ("--agent AGENT the name this agent will have", "--scope SCOPE where the harness config is written", "--harness"):
             self.assertIn(want, join)
-        self.assertIn("go back to the previously installed version", helptext_of("update", "--help"))
+        self.assertIn("switch back to the previously installed version", helptext_of("update", "--help"))
         leave = helptext_of("leave", "--help")
         self.assertIn("--keep-binding", leave)
-        self.assertIn("keep the agent's binding and token", leave)
-        self.assertIn("--agent AGENT the agent name given to `oss join`", leave)
+        self.assertIn("keep the agent's hub binding and token file", leave)
+        self.assertIn("--agent AGENT the agent to remove, as named in `oss join`", leave)
 
     def test_top_help_says_what_oss_does(self):
         top = helptext_of("--help")
