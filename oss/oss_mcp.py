@@ -14,7 +14,7 @@ server declares "pull" in <inbox>.lock, runs no pump, and the daemon writes its 
 
 Newline-delimited JSON-RPC 2.0 on stdin/stdout. Standard library only.
 """
-import argparse, difflib, json, os, re, socket, stat, sys, tempfile, threading, time  # noqa: E401
+import argparse, difflib, hashlib, json, os, re, socket, stat, sys, tempfile, threading, time  # noqa: E401
 
 OUT = threading.Lock()
 CHANNEL_INBOX = os.environ.get("AB_CHANNEL_INBOX", "")
@@ -32,8 +32,29 @@ def write(obj):
         sys.stdout.flush()
 
 
+# PUMP-LOG-CODE-01 (ported from agent-bridge): every line carries level and component, and a WARN or ERROR line a stable error_code, "E_" or
+# "W_" plus the event name in capitals. The word rule is the daemon's (fail, error, crash... ERROR; reject, retry, denied... WARN; an `error`
+# field makes it ERROR); a fixed table covers the events whose names carry no such word. Nothing here adds a path, a key or record text.
+_ERR_EV = re.compile(r"fail|error|crash|abort|exception|unhandled|time-?d?-?out|corrupt", re.I)
+_WARN_EV = re.compile(r"retry|denied|refus|reject|stale|held|backoff|slow|uncertain|clock-jump|no-adapter|stuck|dropped|exceeded|poison|orphan|unknown|wake-down|wake-sub", re.I)
+_EVENT_LEVEL = {"channel-cursor-unusable": "WARN", "channel-inbox-replaced": "WARN", "pull-cursor-unusable": "WARN",
+                "pull-inbox-replaced": "WARN", "inbox-key-unusable": "ERROR"}
+
+
+def _level(event, kw):
+    forced = _EVENT_LEVEL.get(event)
+    if forced:
+        return forced
+    return "ERROR" if _ERR_EV.search(event) or kw.get("error") else "WARN" if _WARN_EV.search(event) else "INFO"
+
+
 def _log(event, **kw):
-    sys.stderr.write(json.dumps({"event": event, **kw}) + "\n")
+    kw = {k: v for k, v in kw.items() if v is not None}
+    level = _level(event, kw)
+    rec = {"t": round(time.time(), 3), "event": event, "level": level, "component": "oss-mcp"}
+    if level != "INFO":
+        rec["error_code"] = ("E_" if level == "ERROR" else "W_") + re.sub(r"[^A-Z0-9]+", "_", event.upper()).strip("_")[:40]
+    sys.stderr.write(json.dumps({**rec, **kw}) + "\n")
     sys.stderr.flush()
 
 
@@ -94,25 +115,118 @@ def _reject(reason, offset):
     _log("inbox-record-rejected", reason=reason, offset=offset)   # never the key, the text or the id (all attacker-chosen)
 
 
+# ---- cursor (PULL-CURSOR-02; ported as text from agent-bridge mac/bin/oss_mcp.py, MCP-CURSOR-01). One line per file:
+# '<inode>:<offset>:<head_len>:<sha256 of the file's first head_len bytes>', 0600, atomic. The old '<inode>:<offset>' still loads (no head check until the next
+# write). A file that is another inode, shorter than the offset, or has different first bytes under the same inode (truncate and refill; a reused inode
+# number) is not the file this cursor was for: restart at 0 and revoke that role's legacy allowance. A cursor that is a symlink, foreign, loose, or corrupt
+# is not trusted: one log line, position 0, legacy off for that role (at-least-once). Used by the channel pump (role inbox) and the pull reader.
+CURSOR_HEAD = 64
+_CURSOR_MAX = 4096
+
+
+def _cursor_load(cur_path, event="channel-cursor-unusable"):
+    """(ino, offset, head_len, head_hex, state). state: 'ok', 'missing' (a first start) or 'unusable' (position 0, legacy must be off)."""
+    def bad(why):
+        _log(event, reason=why)   # never the path contents
+        return 0, 0, 0, "", "unusable"
+    try:
+        st = os.lstat(cur_path)
+    except FileNotFoundError:
+        return 0, 0, 0, "", "missing"
+    except OSError:
+        return bad("unreadable")
+    if stat.S_ISLNK(st.st_mode):
+        return bad("symlink")
+    if not stat.S_ISREG(st.st_mode):
+        return bad("not-regular")
+    if st.st_uid != os.getuid():
+        return bad("foreign")
+    if st.st_mode & 0o077:
+        return bad("loose")
+    try:
+        fd = os.open(cur_path, os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError:
+        return bad("symlink")
+    try:
+        st2 = os.fstat(fd)
+        if not stat.S_ISREG(st2.st_mode) or st2.st_uid != os.getuid() or st2.st_mode & 0o077:
+            return bad("loose")
+        raw = os.read(fd, _CURSOR_MAX + 1)
+    except OSError:
+        return bad("unreadable")
+    finally:
+        os.close(fd)
+    try:
+        if len(raw) > _CURSOR_MAX:
+            raise ValueError("big")
+        f = raw.decode().strip().split(":")
+        if len(f) not in (2, 4):
+            raise ValueError("fields")
+        ino, off = int(f[0]), int(f[1])
+        if ino < 0 or off < 0 or not all(c.isdigit() for c in (f[0], f[1])):
+            raise ValueError("num")
+        hlen, hdig = 0, ""
+        if len(f) == 4:
+            hlen, hdig = int(f[2]), f[3]
+            if not f[2].isdigit() or not 0 <= hlen <= CURSOR_HEAD or not re.fullmatch(r"[0-9a-f]{64}", hdig) or (off > 0 and hlen == 0):
+                raise ValueError("head")
+        return ino, off, hlen, hdig, "ok"
+    except (ValueError, UnicodeError):
+        return bad("corrupt")
+
+
 def _read_cursor(cur_path):
-    """'<inode>:<offset>'. A different inode means the inbox was replaced: start it from 0."""
-    try:
-        with open(cur_path) as f:
-            ino, off = f.read().strip().split(":")
-        return int(ino), int(off)
-    except (OSError, ValueError):
-        return 0, 0
+    ino, off, _hl, _hd, _state = _cursor_load(cur_path)
+    return ino, off
 
 
-def _write_cursor(cur_path, ino, offset):
-    tmp = f"{cur_path}.{os.getpid()}.tmp"
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+def _write_cursor(cur_path, ino, offset, head_len=0, head_hex="", event="channel-cursor-unusable"):
     try:
-        os.write(fd, f"{ino}:{offset}".encode())
+        st = os.lstat(cur_path)
+        if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid():
+            _log(event, reason="not-replaceable")   # never write through or over a link or a foreign file
+            return
+    except FileNotFoundError:
+        pass
+    body = f"{ino}:{offset}" + (f":{head_len}:{head_hex}" if head_hex else "")
+    tmp = f"{cur_path}.{os.getpid()}.{os.urandom(4).hex()}.tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    try:
+        os.fchmod(fd, 0o600)
+        os.write(fd, body.encode())
         os.fsync(fd)
     finally:
         os.close(fd)
-    os.replace(tmp, cur_path)
+    try:
+        os.replace(tmp, cur_path)
+    except OSError:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def _head_changed(inbox, head_len, head_hex):
+    """True when the first head_len bytes of the file are not the ones the cursor was made for (or the file is now shorter than that)."""
+    if not head_hex:
+        return False
+    try:
+        with open(inbox, "rb") as fh:
+            got = fh.read(head_len)
+    except OSError:
+        return False
+    return len(got) != head_len or hashlib.sha256(got).hexdigest() != head_hex
+
+
+def _head_of(path):
+    """(head_len, head_hex) of the first CURSOR_HEAD bytes of the file now; ('', 0) shape when it cannot be read."""
+    try:
+        with open(path, "rb") as fh:
+            first = fh.read(CURSOR_HEAD)
+    except OSError:
+        return 0, ""
+    return (len(first), hashlib.sha256(first).hexdigest()) if first else (0, "")
 
 
 SEEN_KEEP = 5000   # message ids remembered per inbox; far more than can be in flight
@@ -172,7 +286,10 @@ def channel_pump(inbox, stop=None, poll=0.2, delay=0.0):
     cur_path = inbox + ".cursor"
     if delay:
         time.sleep(delay)   # let the client finish registering the channel before the backlog is sent
-    ino, offset = _read_cursor(cur_path)
+    ino, offset, hlen, hdig, cstate = _cursor_load(cur_path)
+    dead = cstate == "unusable"      # cannot tell which file it was for: the legacy allowance must not apply to whatever is there now
+    if dead:
+        _sig.drop_legacy(inbox + ".key", "inbox")
     seen = SeenIds(inbox + ".seen")
     while not (stop and stop.is_set()):
         try:
@@ -181,11 +298,12 @@ def channel_pump(inbox, stop=None, poll=0.2, delay=0.0):
             except FileNotFoundError:
                 time.sleep(poll)
                 continue
-            if st.st_ino != ino or st.st_size < offset:
+            if st.st_ino != ino or st.st_size < offset or (offset and _head_changed(inbox, hlen, hdig)):
                 if ino:
                     _log("channel-inbox-replaced")
-                    _sig.note_cursor(inbox + ".key", "inbox", ino, offset, st.st_ino, st.st_size)
-                ino, offset = st.st_ino, 0
+                    dead = True
+                    _sig.drop_legacy(inbox + ".key", "inbox")   # persist: a restart must not get legacy back
+                ino, offset, hlen, hdig = st.st_ino, 0, 0, ""
             if st.st_size > offset:
                 try:
                     ver = Verifier.load(inbox, "inbox")
@@ -194,10 +312,15 @@ def channel_pump(inbox, stop=None, poll=0.2, delay=0.0):
                     time.sleep(max(poll, 1.0))
                     continue
                 if ver is not None:
+                    if dead:
+                        ver.legacy.pop(ver.role, None)           # in-process even when this reader cannot rewrite the key file
                     _sig.observe(ver.key_path, ver.legacy, ver.role, st.st_ino, st.st_size, inbox)
                 with open(inbox, "rb") as fh:
                     fh.seek(offset)
                     data = fh.read(st.st_size - offset)
+                if offset == 0 and not hdig and data:
+                    first = data[:CURSOR_HEAD]
+                    hlen, hdig = len(first), hashlib.sha256(first).hexdigest()
                 while b"\n" in data:
                     line, data = data.split(b"\n", 1)
                     try:
@@ -227,7 +350,7 @@ def channel_pump(inbox, stop=None, poll=0.2, delay=0.0):
                     else:
                         _log("channel-skipped-record", offset=offset + len(line) + 1)
                     # The offset moves only after the event is out; a failed cursor write re-sends this one record.
-                    _write_cursor(cur_path, ino, offset + len(line) + 1)
+                    _write_cursor(cur_path, ino, offset + len(line) + 1, hlen, hdig)
                     offset += len(line) + 1
                     if ONCE and emitted:
                         sys.stdout.flush()
@@ -350,10 +473,10 @@ def _sources(inbox, mode=None):
     return srcs
 
 
-def _unread(path, ver=None):
+def _unread(path, ver=None, cur=None):
     """([(record or None, end offset)], inode) for every whole line after the cursor. A record `ver` rejects comes back as None,
-    so the cursor steps over it like any unreadable line."""
-    ino, off = _read_cursor(path + ".cursor")
+    so the cursor steps over it like any unreadable line. `cur` is (inode, offset) when the caller already loaded and judged the cursor."""
+    ino, off = cur if cur is not None else _read_cursor(path + ".cursor")
     try:
         st = os.stat(path)
     except FileNotFoundError:
@@ -413,12 +536,21 @@ def pull_messages(inbox, mode=None, limit=PULL_LIMIT, mark=True, budget=None, pe
                 st_now = None
             # Drop before load. The key lives beside the channel inbox, never beside the pull file, and a
             # verifier already in memory would keep a slot this rewrite just removed.
-            if st_now is not None:
-                saved_ino, saved_pos = _read_cursor(path + ".cursor")
-                _sig.note_cursor(os.path.expanduser(inbox) + ".key", role,
-                                 saved_ino, saved_pos, st_now.st_ino, st_now.st_size)
+            key_path = os.path.expanduser(inbox) + ".key"
+            c_ino, c_off, c_hlen, c_hdig, c_state = _cursor_load(path + ".cursor", "pull-cursor-unusable")
+            dead = c_state == "unusable"             # an untrusted cursor: position 0 and no legacy allowance for this role
+            if dead:
+                _sig.drop_legacy(key_path, role)
+            elif st_now is not None and c_ino and (st_now.st_ino != c_ino or st_now.st_size < c_off
+                                                   or (c_off and _head_changed(path, c_hlen, c_hdig))):
+                _log("pull-inbox-replaced")
+                dead = True
+                _sig.drop_legacy(key_path, role)
+                c_ino, c_off, c_hlen, c_hdig = 0, 0, 0, ""
             ver = Verifier.load(inbox, role)   # InboxKeyError: nothing is read or marked
-            items, ino = _unread(path, ver)
+            if dead and ver is not None:
+                ver.legacy.pop(role, None)           # in-process even when this reader cannot rewrite the key file
+            items, ino = _unread(path, ver, (c_ino, c_off))
             new_off, stopped = None, False
             for rec, end in items:
                 if stopped:
@@ -436,7 +568,9 @@ def pull_messages(inbox, mode=None, limit=PULL_LIMIT, mark=True, budget=None, pe
                 used += len(text)
                 new_off = end
             if mark and new_off is not None:
-                _write_cursor(path + ".cursor", ino, new_off)
+                if not c_hdig or ino != c_ino:
+                    c_hlen, c_hdig = _head_of(path)
+                _write_cursor(path + ".cursor", ino, new_off, c_hlen, c_hdig, "pull-cursor-unusable")
         finally:
             os.close(lfd)
     return msgs, more
