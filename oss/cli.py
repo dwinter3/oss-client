@@ -222,6 +222,9 @@ def cmd_join(a):
     scope = a.scope or mod.DEFAULT_SCOPE
     if scope not in mod.SCOPES:
         die(2, f"oss: {a.harness} supports --scope {'|'.join(mod.SCOPES)}")
+    if a.code is not None:
+        from . import redeem
+        return redeem.join_with_code(a, say, err)
     adir = paths.agent_dir(name)
     workspace = Path(os.path.expanduser(a.workspace)) if a.workspace else adir / "workspace"
     manifest = paths.read_json(adir / "written.json", []) or []   # a re-join keeps the record of the first
@@ -1111,6 +1114,8 @@ def main(argv=None):
     j.add_argument("--share-logs", choices=("yes", "no"), help="answer the log-sharing question without a prompt (default: ask on a terminal, otherwise off)")
     j.add_argument("--replace", action="store_true", help="overwrite an existing differing oss entry")
     j.add_argument("--dry-run", action="store_true", help="show what would be written and change nothing")
+    j.add_argument("--code", help=argparse.SUPPRESS)           # hidden until the hub can hand the client a key (ONBOARD-02j)
+    j.add_argument("--registry-url", help=argparse.SUPPRESS)
     j.add_argument("--user-home", help=argparse.SUPPRESS)
     j.set_defaults(fn=cmd_join)
     l = sub.add_parser("leave", help=helptopics.LEAVE_HELP, description=helptopics.LEAVE_DESCRIPTION)
