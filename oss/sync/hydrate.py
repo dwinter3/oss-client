@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 
 from .. import files
-from . import envelope
+from . import crypto, envelope, localkey
 from .redact import Redactor
 
 BLOCK = "sync"
@@ -16,15 +16,36 @@ HEADER = ("## Imported from other harnesses (OpenSubspace)\n"
 
 
 def load_records(indir):
-    recs = []
-    for t in ("memory.fact", "convention"):
-        for p in sorted(Path(indir).glob(f"*/*/{t}/*/*.json.enc")):   # <scope>/<harness>/<type>/<yyyy>/<id>.json.enc
-            try:
-                rec = envelope.open_envelope(json.loads(p.read_text(encoding="utf-8")))
-            except (OSError, ValueError, envelope.EnvelopeError):
-                continue
-            if rec.get("type") == t and isinstance(rec.get("payload"), dict):
-                recs.append(rec)
+    """Read alg none and local-aesgcm-v1 objects. A local object that cannot be opened (no key, wrong key, altered, moved)
+    raises envelope.LocalKeyProblem and nothing is returned, so a bad key never yields a partial result."""
+    recs, held = [], {}
+
+    def local_key(kid):
+        if kid not in held:
+            held[kid] = localkey.require(kid)
+        return held[kid]
+
+    try:
+        for t in ("memory.fact", "convention"):
+            for p in sorted(Path(indir).glob(f"*/*/{t}/*/*.json.enc")):   # <scope>/<harness>/<type>/<yyyy>/<id>.json.enc
+                try:
+                    env = json.loads(p.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    continue
+                if isinstance(env, dict) and env.get("alg") == crypto.LOCAL_ALG \
+                        and p.relative_to(indir).as_posix() != crypto.local_path(env):
+                    raise envelope.LocalKeyProblem(f"{p.name} is not at the path it was encrypted for; refusing to read it")
+                try:
+                    rec = envelope.open_envelope(env, local_key=local_key)
+                except envelope.LocalKeyProblem:
+                    raise
+                except (ValueError, envelope.EnvelopeError):
+                    continue
+                if rec.get("type") == t and isinstance(rec.get("payload"), dict):
+                    recs.append(rec)
+    finally:
+        for k in held.values():
+            k.wipe()
     return recs
 
 

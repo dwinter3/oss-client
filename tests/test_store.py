@@ -113,6 +113,11 @@ class T(unittest.TestCase):
         self.td = tempfile.TemporaryDirectory()
         self.root = Path(self.td.name)
         self.addCleanup(self.td.cleanup)
+        # the local at-rest key lives under OSS_HOME and never in the real Keychain: tests must not touch either
+        for k, v in (("OSS_HOME", str(self.root / "ossh-t")), ("OSS_LOCAL_KEY_BACKEND", "file")):
+            old = os.environ.get(k)
+            os.environ[k] = v
+            self.addCleanup(lambda k=k, old=old: os.environ.pop(k, None) if old is None else os.environ.__setitem__(k, old))
 
 
 class TestCrypto(T):
@@ -213,7 +218,7 @@ class TestPushPull(T):
         for key in self.svc.objects:
             self.assertTrue(key.startswith(f"tenants/{TENANT}/{SCOPE}/"))
         out = self.root / "pulled"
-        p = store.pull(self.svc, SCOPE, out, TENANT)
+        p = store.pull(self.svc, SCOPE, out, TENANT, plaintext=True)
         self.assertEqual((p["written"], p["failed"]), (total, []))
         want = {k.replace("personal/", f"{SCOPE}/", 1): json.loads(v) for k, v in tree(self.cap).items()}
         got = {k: json.loads(v) for k, v in tree(out).items()}
@@ -370,8 +375,9 @@ class TestCli(T):
         self.cfg = self.root / "bridged.json"
         self.cfg.write_text(json.dumps({"store_api": "https://store.invalid", "hub_key_file": str(self.key), "tenant": TENANT,
                                         "store_agent_id": "ag_0000000000000001"}))
+        _prev_home = os.environ.get("OSS_HOME")
         os.environ["OSS_HOME"] = str(self.root / "home")
-        self.addCleanup(os.environ.pop, "OSS_HOME", None)
+        self.addCleanup(lambda p=_prev_home: os.environ.pop("OSS_HOME", None) if p is None else os.environ.__setitem__("OSS_HOME", p))
         self.svc = FakeService()
         self.seen = {}
         orig = self._orig_init = store.StoreClient.__init__

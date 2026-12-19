@@ -9,6 +9,8 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _localkey_isolation import setUpModule, tearDownModule  # noqa: E402,F401  (temp OSS_HOME, no real Keychain)
 from oss import cli  # noqa: E402
 
 
