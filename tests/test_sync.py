@@ -1,7 +1,7 @@
 """Capture/hydrate tests. Synthetic fixtures only: every transcript, memory and secret below is invented and built
 at run time (secrets from fragments), so no real data and no scanner-bait literals live in this repo."""
 import io, json, os, sys, tempfile, unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -410,38 +410,89 @@ class TestCli(T):
         ws = self.root / "ws"
         ws.mkdir()
         missing = self.root / "missing"
-        with self.assertRaises(SystemExit) as e:
-            cli.main(self.hydrate_args(missing, ws))
-        self.assertIn(str(missing), str(e.exception))
-        self.assertIn("does not exist", str(e.exception))
-        self.assertNotIn("unchanged", str(e.exception))
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            rc = cli.main(self.hydrate_args(missing, ws))
+        self.assertEqual(rc, 2)
+        self.assertEqual(out.getvalue(), "")
+        self.assertIn(f"--in {missing}: no such directory", err.getvalue())
+        self.assertNotIn("unchanged", err.getvalue())
         self.assertEqual(list(ws.iterdir()), [])
 
     def test_hydrate_in_path_that_is_a_file_fails_naming_the_path(self):
         ws, f = self.root / "ws", self.root / "afile"
         ws.mkdir()
         f.write_text("not a capture directory")
-        with self.assertRaises(SystemExit) as e:
-            cli.main(self.hydrate_args(f, ws))
-        self.assertIn(str(f), str(e.exception))
-        self.assertIn("not a directory", str(e.exception))
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            rc = cli.main(self.hydrate_args(f, ws))
+        self.assertEqual(rc, 2)
+        self.assertEqual(out.getvalue(), "")
+        self.assertIn(f"--in {f}: no such directory", err.getvalue())
         self.assertEqual(list(ws.iterdir()), [])
 
-    def test_hydrate_empty_in_dir_is_a_real_empty_capture_and_still_succeeds(self):
+    def test_hydrate_empty_in_dir_warns_and_exits_nonzero(self):
         ws, d = self.root / "ws", self.root / "empty"
         ws.mkdir()
         d.mkdir()
-        buf = io.StringIO()
-        with redirect_stdout(buf):
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
             rc = cli.main(self.hydrate_args(d, ws))
-        self.assertEqual(rc, 0)
-        self.assertIn("0 record(s) used", buf.getvalue())
+        self.assertEqual(rc, 1)
+        self.assertEqual(out.getvalue(), "")
+        self.assertIn(f"no capture data found in {d}; did you mean ", err.getvalue())
         self.assertEqual(list(ws.iterdir()), [])
 
+    def test_hydrate_unrelated_in_dir_warns_suggesting_sibling_capture_dir(self):
+        target_ws, lab = self.root / "target_ws", self.root / "lab"
+        target_ws.mkdir()
+        lab.mkdir()
+        (lab / "notes.txt").write_text("not capture data")
+        # Sibling capture dir exists -> suggestion names it
+        home, cws = claude_home(self.root)
+        cap = self.root / "captured"
+        capture.capture("claude", cap, user_home=home, workspace=cws)
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            rc = cli.main(["hydrate", "--harness", "codex", "--in", str(lab), "--workspace", str(target_ws)])
+        self.assertEqual(rc, 1)
+        self.assertEqual(out.getvalue(), "")
+        self.assertIn(f"no capture data found in {lab}; did you mean {cap}?", err.getvalue())
+        self.assertEqual(list(target_ws.iterdir()), [])
+
+    def test_hydrate_valid_dir_keeps_existing_output_and_exit_zero(self):
+        home, cws = claude_home(self.root)
+        cap = self.root / "cap"
+        capture.capture("claude", cap, user_home=home, workspace=cws)
+        target_ws = self.root / "target_ws"
+        target_ws.mkdir()
+        out1, err1 = io.StringIO(), io.StringIO()
+        with redirect_stdout(out1), redirect_stderr(err1):
+            rc1 = cli.main(["hydrate", "--harness", "codex", "--in", str(cap), "--workspace", str(target_ws)])
+        self.assertEqual(rc1, 0)
+        self.assertEqual(err1.getvalue(), "")
+        self.assertIn(": written;", out1.getvalue())
+        # Second run is unchanged and still exits 0
+        out2, err2 = io.StringIO(), io.StringIO()
+        with redirect_stdout(out2), redirect_stderr(err2):
+            rc2 = cli.main(["hydrate", "--harness", "codex", "--in", str(cap), "--workspace", str(target_ws)])
+        self.assertEqual(rc2, 0)
+        self.assertEqual(err2.getvalue(), "")
+        self.assertIn(": unchanged;", out2.getvalue())
+
     def test_hydrate_library_raises_value_error_for_a_missing_dir(self):
-        with self.assertRaises(ValueError) as e:
+        with self.assertRaises(hydrate.MissingInputError) as e:
             hydrate.hydrate("claude", self.root / "nope", self.root)
-        self.assertIn(str(self.root / "nope"), str(e.exception))
+        self.assertIsInstance(e.exception, ValueError)
+        self.assertIn(f"--in {self.root / 'nope'}: no such directory", str(e.exception))
+
+    def test_hydrate_library_raises_empty_capture_error_for_empty_dir(self):
+        empty = self.root / "empty_lib"
+        empty.mkdir()
+        with self.assertRaises(hydrate.EmptyCaptureError) as e:
+            hydrate.hydrate("claude", empty, self.root)
+        self.assertIsInstance(e.exception, ValueError)
+        self.assertIn(f"no capture data found in {empty}; did you mean ", str(e.exception))
 
 
 if __name__ == "__main__":
