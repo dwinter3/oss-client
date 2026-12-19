@@ -8,7 +8,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from oss import __version__  # noqa: E402
 from test_cli import Env  # noqa: E402
 
-STATUS_LINE = "no agents joined on this machine; run `oss join --help` to add one"
+STATUS_LINE = "No agents joined on this machine. Next: oss join --harness HARNESS --agent NAME"
 
 
 class ZeroAgents(Env):
@@ -91,7 +91,7 @@ class ZeroAgents(Env):
         self.assertEqual(data["agents"], ["t-one"])
         self.assertTrue(data["checks"] and all(c.get("agent", "t-one") == "t-one" for c in data["checks"]))
         _, out_s, _ = self.run_cli("status")
-        self.assertNotIn("no agents joined", out_s)
+        self.assertNotIn("no agents joined", out_s.lower())
         self.assertIn("t-one", out_s)
 
 

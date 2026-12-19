@@ -15,7 +15,7 @@ ROWS = [
     ("GRM-21", 0, (("-v",),), "oss "),
     ("GRM-61", 0, (("-v",),), "oss "),
     ("GRM-58", 0, (("status", "--json"),), '"agents": []'),
-    ("GRM-67", 0, (("status", "--compact"),), "no agents joined on this machine"),
+    ("GRM-67", 0, (("status", "--compact"),), "No agents joined on this machine. Next: oss join --harness HARNESS --agent NAME"),
     ("GRM-72", 1, (("doctor", "--json"),), '"agents": []'),
     ("GRM-59", 2, (("doctor", "--bogus"),), "usage: oss doctor"),
     ("GRM-69", 2, (("status", "--bogus"),), "usage: oss status"),
@@ -27,7 +27,7 @@ ROWS = [
         ("join", "--harness", "kimi", "--agent", "my-agent", "--dry-run"),
     ), "placeholder"),
     ("GRM-64", 2, (("stauts",),), "Did you mean 'status'"),
-    ("GRM-65", 0, (("status",),), "no agents joined on this machine; run `oss join --help`"),
+    ("GRM-65", 0, (("status",),), "No agents joined on this machine. Next: oss join --harness HARNESS --agent NAME"),
     ("GRM-70", 0, (("help",),), "OpenSubspace"),
 ]
 

@@ -615,7 +615,9 @@ def _doctor_machine_checks(names):
 
 # --------------------------------------------------------------------------- status / run
 
-_NO_AGENTS_STATUS = "no agents joined on this machine; run `oss join --help` to add one"
+_NO_AGENTS_STATUS = "no agents joined on this machine; run `oss join --help` to add one"  # whoami; status uses the line below
+_STATUS_NONE = "No agents joined on this machine. Next: " + diag.JOIN_HINT
+_STATUS_DAEMON_DOWN = "The OSS daemon is not running. Start it, then run `oss doctor`."
 _STATUS_NO_AGENTS_HINT = "No agents joined on this machine. Run `oss join --harness <harness> --agent <name>` to add one."
 
 
@@ -700,14 +702,16 @@ def cmd_status(a):
         return 0
     if getattr(a, "compact", False):
         if not payload["agents"]:
-            say(_NO_AGENTS_STATUS)
+            say(_STATUS_NONE)
             return 0
         for ag in payload["agents"]:
             say(f"{ag['name']}\t{ag['harness']}\t{ag['state']}\t{ag['last_seen'] or '-'}")
         return 0
     if not agents_raw:
-        say(_NO_AGENTS_STATUS)
+        say(_STATUS_NONE)
         return 0
+    if not payload["daemon"]["running"]:
+        say(_STATUS_DAEMON_DOWN)
     for ad in agents_raw:
         say(f"{ad['name']}\t{ad['harness']}\t{ad['scope']}\t{ad['workspace']}")
     return 0
@@ -1195,7 +1199,7 @@ def main(argv=None):
     d.add_argument("--agent", type=_agent_name, help="check only this agent (default: every agent joined on this machine)")
     d.add_argument("--json", action="store_true", help="print the results as JSON instead of text")
     d.set_defaults(fn=cmd_doctor)
-    s = sub.add_parser("status", help="list agents joined on this machine (supports --json and --compact)")
+    s = sub.add_parser("status", help=helptopics.STATUS_HELP, description=helptopics.STATUS_DESCRIPTION)
     sg = s.add_mutually_exclusive_group()
     sg.add_argument("--json", action="store_true",
                     help="emit machine-readable JSON (keys: version, daemon {running, version}, agents [{name, harness, state, last_seen}], hint when empty)")

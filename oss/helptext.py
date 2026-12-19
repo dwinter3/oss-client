@@ -16,8 +16,9 @@ DEVICES_HELP = "list or retire devices on your account (today only the web conso
 DEVICES_DESCRIPTION = ("Device management lives in the web console today: the hub accepts device list and revoke only from a signed-in console "
                        "session, so this command cannot do it and exits 2 with the console pointer. `oss devices retire ID [--self]` is accepted "
                        "so scripts get the same pointer. To drop just this machine use `oss uninstall`.")
-DOCTOR_HELP = "health checks (install, daemon, hub, agents); exit 0 only when every check is ok, 1 on any warn or fail"
-DOCTOR_DESCRIPTION = ("Always runs its checks, with or without agents: install (version, managed venv, shim, PATH), daemon config, daemon socket, "
+DOCTOR_HELP = "diagnostic checklist (install, daemon, hub, agents), not the short agent list (`oss status`); exit 0 only when every check is ok, 1 on any warn or fail"
+DOCTOR_DESCRIPTION = ("The diagnostic checklist. `oss status` is the short list of agents joined on this machine; this command is not that list. "
+                      "Always runs its checks, with or without agents: install (version, managed venv, shim, PATH), daemon config, daemon socket, "
                       "hub reachability (no token is printed) and joined agents with their harness and binding. Each check is ok, warn or fail. "
                       "Exit codes: 0 only when every check is ok; 1 on any warn or fail (including no agents joined yet, which prints the next "
                       "command); 2 bad usage. --json prints {version, home, agents, checks: [{name, status, ok, detail}], ok}.")
@@ -26,7 +27,12 @@ WHOAMI_DESCRIPTION = ("For each agent joined on this machine, print its name, ha
                       "daemon config and the hub host. Read from local state; nothing is sent and no token is shown. Exits 0, also with no agents.")
 WHO_HELP = "who is online (today only the web console can say; this prints where and exits 2)"
 WHO_DESCRIPTION = ("Presence lives in the web console today: the hub offers it only to a signed-in console session, so this command exits 2 with "
-                   "the console pointer. `oss status` shows this machine's own agents.")
+                   "the console pointer. `oss status` is the short list of agents joined on this machine; `oss doctor` is the checklist.")
+STATUS_HELP = "short list of agents joined on this machine, not the diagnostic checklist (`oss doctor` is that)"
+STATUS_DESCRIPTION = ("The short list for this machine, not the diagnostic checklist (`oss doctor` is that). With no agents joined, one line names the next command "
+                      "(`oss join --harness HARNESS --agent NAME`). With agents joined and the daemon down, one line says to start it, "
+                      "then the list. Otherwise one line per agent. Exit 0. `oss doctor` is the checklist and exits 1 when a check warns. "
+                      "--json keeps the same keys: version, daemon, agents, and hint when there are no agents.")
 UPDATE_HELP = ("install a newer signed release (checksum and attestation checked, stable symlinks flipped, rolled back if it fails); "
                "--rollback returns to the previous version")
 SELF_INSTALL_HELP = "first install from a downloaded wheel into the managed venv"
@@ -37,6 +43,7 @@ COMMON_OPTIONS = ("Common options (run `oss <command> --help` for all of them):\
                   "  leave   --agent NAME [--keep-binding]   (or --all [--yes] for every agent)\n"
                   "  run     --harness H --agent NAME [--print] [-- harness args]\n"
                   "  doctor  [--agent NAME] [--json]\n"
+                  "  status  [--json | --compact]\n"
                   "  uninstall [--dry-run] [--yes] [--keep-agents] [--purge]\n"
                   "  devices [retire ID] [--self] [--yes]\n"
                   "  whoami  [--json]\n"
