@@ -108,7 +108,7 @@ class Doctor(Env):
 class Whoami(Env):
     def test_zero_agents(self):
         rc, out, _ = self.run_cli("whoami")
-        self.assertEqual((rc, out.strip()), (0, "no agents joined on this machine; run `oss join --help` to add one"))
+        self.assertEqual((rc, out.strip()), (0, "No agents joined on this machine. Next: oss join --harness HARNESS --agent NAME"))
         rc, out, _ = self.run_cli("whoami", "--json")
         self.assertEqual((rc, json.loads(out)["agents"]), (0, []))
 
