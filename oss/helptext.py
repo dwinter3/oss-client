@@ -6,6 +6,15 @@ LEAVE_DESCRIPTION = ("Undo `oss join` for one agent: the harness config edits jo
                      "daemon told to reload, the agent's hub binding is revoked, and ~/.oss/agents/NAME is deleted. When the last Claude "
                      "agent leaves, the oss marketplace is also removed from Claude Code. The oss client itself stays installed, and your "
                      "daemon is not stopped or restarted.")
+UNINSTALL_HELP = "remove the oss client from this machine: unbind agents, then delete the managed venv, shim, ~/.oss state and OSS service files"
+UNINSTALL_DESCRIPTION = ("Remove oss from this machine. First each joined agent is unbound on the hub (as `oss leave` does); then these, and nothing else, "
+                         "are deleted: $OSS_HOME (default ~/.oss), ~/.local/share/oss, ~/.local/bin/oss when it points there, LaunchAgents named "
+                         "com.opensubspace.*, dev.opensubspace.*, oss.* or oss-*, systemd user units oss.service or oss-*.service, and with --purge "
+                         "~/.config/oss. Use --dry-run to list the exact paths. It asks first unless you pass --yes. A second run does nothing and exits 0.")
+DEVICES_HELP = "list or retire devices on your account (today only the web console can; this prints where and exits 2)"
+DEVICES_DESCRIPTION = ("Device management lives in the web console today: the hub accepts device list and revoke only from a signed-in console "
+                       "session, so this command cannot do it and exits 2 with the console pointer. `oss devices retire ID [--self]` is accepted "
+                       "so scripts get the same pointer. To drop just this machine use `oss uninstall`.")
 UPDATE_HELP = ("install a newer signed release (checksum and attestation checked, stable symlinks flipped, rolled back if it fails); "
                "--rollback returns to the previous version")
 SELF_INSTALL_HELP = "first install from a downloaded wheel into the managed venv"
@@ -16,6 +25,8 @@ COMMON_OPTIONS = ("Common options (run `oss <command> --help` for all of them):\
                   "  leave   --agent NAME [--keep-binding]\n"
                   "  run     --harness H --agent NAME [--print] [-- harness args]\n"
                   "  doctor  [--agent NAME] [--json]\n"
+                  "  uninstall [--dry-run] [--yes] [--keep-agents] [--purge]\n"
+                  "  devices [retire ID] [--self] [--yes]\n"
                   "  update  [--from WHEEL] [--tag TAG] [--rollback] [--pin VERSION | --unpin]\n"
                   "  self-install --wheel WHEEL")
 

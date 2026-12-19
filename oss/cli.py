@@ -747,7 +747,6 @@ _CMD_ALIASES = {
     "disconnect": "leave",
     "remove": "leave",
     "rm": "leave",
-    "uninstall": "leave",
     "upgrade": "update",
     "start": "run",
     "launch": "run",
@@ -900,6 +899,16 @@ def _help_topic_type(sub_choices):
     return parse
 
 
+def cmd_uninstall(a):
+    from . import uninstall
+    return uninstall.cmd_uninstall(a, lambda n: cmd_leave(argparse.Namespace(agent=n, keep_binding=False)), say, err)
+
+
+def cmd_devices(a):
+    from . import uninstall
+    return uninstall.cmd_devices(a, say, err)
+
+
 def cmd_help(a):
     if a.topic:
         if a.topic in helptopics.TOPICS:
@@ -1013,6 +1022,18 @@ def main(argv=None):
             sp.add_argument("--type", help="only this record type")
             sp.add_argument("--since", help="only records created at or after this ISO time")
             sp.set_defaults(fn=cmd_pull)
+    un = sub.add_parser("uninstall", help=helptopics.UNINSTALL_HELP, description=helptopics.UNINSTALL_DESCRIPTION)
+    un.add_argument("--dry-run", action="store_true", help="list exactly what would be unbound and removed, and change nothing")
+    un.add_argument("--yes", action="store_true", help="do not ask for confirmation")
+    un.add_argument("--keep-agents", action="store_true", help="do not unbind agents on the hub first (their hub bindings then stay until revoked in the console)")
+    un.add_argument("--purge", action="store_true", help="also delete ~/.config/oss")
+    un.set_defaults(fn=cmd_uninstall)
+    dv = sub.add_parser("devices", help=helptopics.DEVICES_HELP, description=helptopics.DEVICES_DESCRIPTION)
+    dv.add_argument("action", nargs="?", choices=["list", "retire"], help="list (default) or retire: revoke one device")
+    dv.add_argument("device_id", nargs="?", metavar="ID", help="the device to retire")
+    dv.add_argument("--self", action="store_true", help="allow retiring this machine's own device")
+    dv.add_argument("--yes", action="store_true", help="do not ask for confirmation")
+    dv.set_defaults(fn=cmd_devices)
     u = sub.add_parser("update", help=helptopics.UPDATE_HELP)
     u.add_argument("--from", dest="source", help="install this local oss_client wheel instead of downloading a release; overrides an update pin")
     u.add_argument("--repo", default="dwinter3/oss-client", help="GitHub repository to fetch releases from (default: %(default)s)")
