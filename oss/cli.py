@@ -42,6 +42,13 @@ def socket_of(cfg):
     return os.path.expanduser(cfg.get("socket", "~/.grok-bridge/run/bridge.sock"))
 
 
+def _agent_name(value):
+    """argparse type= for every --agent: an empty or whitespace-only name is refused (it used to be silently ignored)."""
+    if not str(value).strip():
+        raise argparse.ArgumentTypeError("--agent needs a name (got an empty value)")
+    return value
+
+
 def reject_placeholder_name(name):
     """Refuse a placeholder copied from the docs. A real name that only contains one of these words still passes."""
     text = str(name or "").strip()
@@ -830,7 +837,7 @@ def main(argv=None):
     j.add_argument("--harness", required=True, action=_SingleValueAction, choices=join_harnesses,
                    type=_harness_type(join_harnesses), metavar="{" + ",".join(join_harnesses) + "}",
                    help="which coding agent to wire up: " + helptopics.HARNESS_LIST)
-    j.add_argument("--agent", required=True, help="the name this agent will have on OSS (its identity on this machine)")
+    j.add_argument("--agent", type=_agent_name, required=True, help="the name this agent will have on OSS (its identity on this machine)")
     j.add_argument("--session", "--conversation", dest="session", help="opencode session / codex thread / agy conversation id")
     j.add_argument("--scope", help="where the harness config is written: project (this workspace only), local (this workspace, not shared), or user (every session on the machine); each harness offers only some, default differs (claude: project|local; codex: user|project; agy: user; grok, kimi, opencode: project|user)")
     j.add_argument("--workspace", help="project dir for project-scope config (default ~/.oss/agents/<name>/workspace)")
@@ -841,11 +848,11 @@ def main(argv=None):
     j.add_argument("--user-home", help=argparse.SUPPRESS)
     j.set_defaults(fn=cmd_join)
     l = sub.add_parser("leave", help="undo join exactly: config edits, drop-in, binding")
-    l.add_argument("--agent", required=True, help="the agent name given to `oss join`; see `oss status` for the agents joined here")
+    l.add_argument("--agent", type=_agent_name, required=True, help="the agent name given to `oss join`; see `oss status` for the agents joined here")
     l.add_argument("--keep-binding", action="store_true", help="undo the config edits and drop-in but keep the agent's binding and token, so a later `oss join` reuses the same identity")
     l.set_defaults(fn=cmd_leave)
     d = sub.add_parser("doctor", help="health checks, nonzero exit on any failure")
-    d.add_argument("--agent", help="check only this agent (default: every agent joined on this machine)")
+    d.add_argument("--agent", type=_agent_name, help="check only this agent (default: every agent joined on this machine)")
     d.add_argument("--json", action="store_true", help="print the results as JSON instead of text")
     d.set_defaults(fn=cmd_doctor)
     s = sub.add_parser("status", help="list agents joined on this machine (supports --json and --compact)")
@@ -860,7 +867,7 @@ def main(argv=None):
     r.add_argument("harness", choices=run_harnesses, type=_harness_type(run_harnesses),
                    metavar="{" + ",".join(run_harnesses) + "}",
                    help="the harness the agent was joined with: " + helptopics.HARNESS_LIST)
-    r.add_argument("--agent", required=True, help="the agent name given to `oss join`")
+    r.add_argument("--agent", type=_agent_name, required=True, help="the agent name given to `oss join`")
     r.add_argument("--print", action="store_true", help="print the command instead of running it")
     r.set_defaults(fn=cmd_run)
     cp = sub.add_parser("capture", help="read a harness's local history, memory and settings into redacted JSONL records (" + helptopics.CAPTURE_LIST + " only)")
@@ -871,7 +878,7 @@ def main(argv=None):
     cp.add_argument("--scope", choices=["personal", "team"], default="personal", help="who the records are for: personal (only you) or team (shareable with your team when pushed); not the same as `oss join --scope`")
     cp.add_argument("--since", help="only newer than this: 7d, 12h, a date or an ISO time")
     cp.add_argument("--full", action="store_true", help="keep full turn text (default: short excerpt, tool names, file refs)")
-    cp.add_argument("--agent", help="agent name recorded in provenance (default: the harness name)")
+    cp.add_argument("--agent", type=_agent_name, help="agent name recorded in provenance (default: the harness name)")
     cp.add_argument("--project", action="append", help="claude: project dir name or workspace path (repeatable; default all)")
     cp.add_argument("--workspace", help="project directory whose CLAUDE.md / AGENTS.md / project settings to read")
     cp.add_argument("--alg", default="none", help="envelope algorithm; capture writes local 'none' objects, `oss push` encrypts them as it uploads")
@@ -883,7 +890,7 @@ def main(argv=None):
                     help="which harness's file to write: claude = CLAUDE.md, codex = AGENTS.md (same harnesses as capture)")
     hy.add_argument("--in", dest="indir", help="directory written by `oss capture`")
     hy.add_argument("--workspace", required=True, help="directory holding the target CLAUDE.md / AGENTS.md")
-    hy.add_argument("--agent", help="record the block in this agent's manifest so `oss leave` removes it")
+    hy.add_argument("--agent", type=_agent_name, help="record the block in this agent's manifest so `oss leave` removes it")
     hy.add_argument("--include-own", action="store_true", help="also import records captured from this same harness")
     hy.add_argument("--remove", action="store_true", help="remove the block instead")
     hy.set_defaults(fn=cmd_hydrate)
@@ -943,6 +950,8 @@ def main(argv=None):
                 if sub_bad:
                     sp.error(_flag_error_msg(sp, sub_bad, cmd=raw[cmd_idx], top_parser=p))
     a, extra = p.parse_known_args(raw)
+    if a.cmd == "doctor" and extra and not extra[0].startswith("-"):
+        sub.choices["doctor"].error(f"doctor takes no agent name; did you mean `oss doctor --agent {extra[0]}`?")
     if extra and a.cmd != "run":
         sub.choices[a.cmd].error(_flag_error_msg(sub.choices[a.cmd], extra, cmd=a.cmd, top_parser=p))
     if a.cmd == "run":   # everything after the agent options goes to the harness unchanged
