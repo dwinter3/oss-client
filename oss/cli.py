@@ -21,6 +21,22 @@ def err(msg):
     print(msg, file=sys.stderr)
 
 
+class CliExit(SystemExit):
+    """Exit with an integer status. str() is the message, so callers that print the exception still see it."""
+
+    def __init__(self, code, message):
+        super().__init__(code)
+        self.message = message
+
+    def __str__(self):
+        return self.message
+
+
+def die(code, message):
+    err(message)
+    raise CliExit(code, message)
+
+
 def vtuple(text):
     m = re.search(r"(\d+)\.(\d+)(?:\.(\d+))?", text or "")
     return tuple(int(x or 0) for x in m.groups()) if m else None
@@ -56,7 +72,7 @@ def reject_placeholder_name(name):
         text = text[1:-1].strip()
     key = text.casefold()
     if key in _PLACEHOLDER_NAMES:
-        raise SystemExit(f"oss: --agent {name!r} is a placeholder ({key}). Use a real name, for example lane-7.")
+        die(2, f"oss: --agent {name!r} is a placeholder ({key}). Use a real name, for example lane-7.")
 
 
 def load_agent(name):
@@ -100,11 +116,11 @@ def cmd_join(a):
     name = a.agent
     reject_placeholder_name(name)
     if not NAME_RE.match(name or ""):
-        raise SystemExit("oss: --agent must be 2-48 chars of a-z 0-9 _ - and start with a letter or digit")
+        die(2, "oss: --agent must be 2-48 chars of a-z 0-9 _ - and start with a letter or digit")
     mod = registry()[a.harness]
     scope = a.scope or mod.DEFAULT_SCOPE
     if scope not in mod.SCOPES:
-        raise SystemExit(f"oss: {a.harness} supports --scope {'|'.join(mod.SCOPES)}")
+        die(2, f"oss: {a.harness} supports --scope {'|'.join(mod.SCOPES)}")
     cfg_path, cfg = daemon_cfg(a)
     if name in cfg.get("agents", {}):
         raise SystemExit(f"oss: {name!r} is wired by hand in {cfg_path}; use `oss adopt` (planned), not join")
@@ -115,7 +131,7 @@ def cmd_join(a):
     try:
         spec = mod.adapter_spec(ctx)
     except ValueError as e:
-        raise SystemExit(f"oss: {e}")
+        die(2, f"oss: {e}")
     sock = socket_of(cfg)
     # preflight
     exe, ver = version_of(*[mod.binary()[0]], mod.binary()[1])
@@ -521,7 +537,7 @@ def cmd_run(a):
     reject_placeholder_name(a.agent)
     ad, _ = load_agent(a.agent)
     if ad["harness"] != a.harness:
-        raise SystemExit(f"oss: {a.agent} is joined as {ad['harness']}, not {a.harness}")
+        die(2, f"oss: {a.agent} is joined as {ad['harness']}, not {a.harness}")
     env = dict(os.environ, OSS_AGENT=a.agent)
     if os.environ.get("OSS_HOME"):
         env["OSS_HOME"] = os.environ["OSS_HOME"]
@@ -557,7 +573,7 @@ def cmd_capture(a):
         try:
             cutoff = capture.parse_since(a.since)
         except ValueError as e:
-            raise SystemExit(f"oss: {e}")
+            die(2, f"oss: {e}")
         now_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         if cutoff and cutoff > now_iso:
             print(f"oss capture: --since {a.since} is in the future", file=sys.stderr)
@@ -569,8 +585,10 @@ def cmd_capture(a):
     try:
         s = capture.capture(a.harness, a.out, user_home=a.user_home, scope=a.scope, since=a.since, full=a.full,
                             agent=a.agent, projects=a.project, workspace=a.workspace, alg=a.alg)
-    except (ValueError, NotImplementedError) as e:
-        raise SystemExit(f"oss: {e}")
+    except NotImplementedError as e:
+        die(2, f"oss: {e}")
+    except ValueError as e:
+        die(2, f"oss: {e}")
     if sum(s["records_total"].values()) == 0:
         if prev_summary is None:
             summary_path.unlink(missing_ok=True)
@@ -618,8 +636,10 @@ def cmd_hydrate(a):
     except hydrate.EmptyCaptureError as e:
         err(f"oss: {e}")
         return 1
-    except (ValueError, NotImplementedError) as e:
-        raise SystemExit(f"oss: {e}")
+    except NotImplementedError as e:
+        die(2, f"oss: {e}")
+    except ValueError as e:
+        die(2, f"oss: {e}")
     say(f"oss hydrate ({a.harness}) -> {s['file']}: {'written' if s['changed'] else 'unchanged'}; "
         f"{s['used']} record(s) used, {s['skipped_same_harness']} skipped (same harness), {s['truncated']} truncated")
     return 0
@@ -646,7 +666,13 @@ def store_client(a):
     except OSError:
         raise SystemExit("oss: cannot read the store key file")
     tenant = a.tenant or cfg.get("tenant")
-    return store.StoreClient(api, cred, a.agent_id or cfg.get("store_agent_id")), tenant
+    try:
+        client = store.StoreClient(api, cred, a.agent_id or cfg.get("store_agent_id"))
+    except SystemExit as e:
+        if isinstance(e.code, str) and "must be https" in e.code:
+            die(2, e.code)
+        raise
+    return client, tenant
 
 
 def cmd_push(a):
@@ -656,7 +682,11 @@ def cmd_push(a):
     say(f"oss push: local scope {a.from_scope!r} in {indir} -> registry scope {a.scope} (encrypted on this machine)")
     try:
         r = store.push(client, a.scope, indir, tenant, a.from_scope, say=say)
-    except (ValueError, store.StoreError) as e:
+    except ValueError as e:
+        if str(e).startswith("--scope must be") or str(e).startswith("a tenant is required"):
+            die(2, f"oss: {e}")
+        raise SystemExit(f"oss: {e}")
+    except store.StoreError as e:
         raise SystemExit(f"oss: {e}")
     say(f"oss push: {r['pushed']} uploaded, {r['already_stored']} already stored, {r['scanned']} scanned"
         + (f", {r['skipped_invalid']} skipped as invalid" if r["skipped_invalid"] else "")
@@ -671,7 +701,11 @@ def cmd_pull(a):
     client, tenant = store_client(a)
     try:
         r = store.pull(client, a.scope, a.out, tenant, type=a.type, since=a.since, say=say)
-    except (ValueError, store.StoreError) as e:
+    except ValueError as e:
+        if str(e).startswith("--scope must be"):
+            die(2, f"oss: {e}")
+        raise SystemExit(f"oss: {e}")
+    except store.StoreError as e:
         raise SystemExit(f"oss: {e}")
     say(f"oss pull: {r['written']} written, {r['already_local']} already local, {r['listed']} listed -> {a.out}/{a.scope}")
     for f in r["failed"][:20]:
@@ -881,7 +915,9 @@ def main(argv=None):
     p = argparse.ArgumentParser(prog="oss", description=helptopics.ABOUT + " This command installs and checks the client; the client is free to install.")
     p.add_argument("--version", action="version", version=f"oss {__version__}")
     p.formatter_class = argparse.RawDescriptionHelpFormatter
-    p.epilog = (p.epilog + "\n\n" if p.epilog else "") + helptopics.MESSAGING_EPILOG + "\n\n" + helptopics.COMMON_OPTIONS
+    p.epilog = ((p.epilog + "\n\n" if p.epilog else "") + helptopics.MESSAGING_EPILOG + "\n\n" + helptopics.COMMON_OPTIONS + "\n\n"
+                + "Exit codes: 0 success; 1 ran but failed, did nothing, or the environment is not ready; "
+                + "2 bad usage or validation. No separate exit 3.")
     sub = p.add_subparsers(dest="cmd", required=True)
     hp = sub.add_parser("help", help="help topics: `oss help messaging` says where send, reply, inbox, search and the rest live")
     hp.add_argument("topic", nargs="?", type=_help_topic_type(sub.choices),

@@ -46,6 +46,16 @@ oss run claude --agent NAME -- --model haiku
 oss leave --agent NAME
 ```
 
+## Exit codes
+
+`oss --help` states the same convention in one line. There is no exit 3: a missing daemon config, a daemon that is not answering, and a harness binary that is not on PATH are exit 1, the same as any other command that ran and could not finish.
+
+| Code | When |
+|---|---|
+| 0 | The command succeeded. `oss status` and `oss doctor` with no joined agents also exit 0. |
+| 1 | The command ran, but a check failed, nothing was captured or hydrated, or the environment is not ready. |
+| 2 | Usage or validation: bad or missing arguments, an invalid or placeholder name, a future or unparseable `--since`, a bad path, or a harness that does not match the joined agent. |
+
 ## Your first message
 
 The `oss` command sets up your machine; it does not send messages. You send and read them from inside your agent (the OSS MCP tools) or in the web console. `oss help messaging` prints the same map as this section.
