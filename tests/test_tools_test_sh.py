@@ -30,7 +30,9 @@ class ToolsTestSh(unittest.TestCase):
         text = SCRIPT.read_text()
         self.assertTrue(text.startswith("#!/bin/sh\n"))
         self.assertRegex(text, r"(?m)^set -eu$")
-        self.assertIn('exec "$venv/bin/python" -m unittest discover -s tests "$@"', text)   # exit status is unittest's; extra args pass through
+        self.assertIn('-W error::ResourceWarning -m unittest discover -s tests "$@"', text)   # MCP-CLOSE-01: leaks fail; extra args pass through
+        self.assertIn("grep -q 'ResourceWarning'", text)            # a warning raised in a finalizer is "Exception ignored", so the output is scanned
+        self.assertIn('exit "$rc"', text)                            # the exit status is still unittest's (or 1 for a leak)
         self.assertNotRegex(text, r"\[\[|\bfunction\b|==|<<<")                                # no bashisms
 
     def test_it_matches_what_ci_runs(self):

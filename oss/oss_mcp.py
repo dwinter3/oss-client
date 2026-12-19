@@ -40,7 +40,8 @@ def _log(event, **kw):
 def _read_cursor(cur_path):
     """'<inode>:<offset>'. A different inode means the inbox was replaced: start it from 0."""
     try:
-        ino, off = open(cur_path).read().strip().split(":")
+        with open(cur_path) as f:
+            ino, off = f.read().strip().split(":")
         return int(ino), int(off)
     except (OSError, ValueError):
         return 0, 0

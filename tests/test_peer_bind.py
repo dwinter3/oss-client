@@ -94,9 +94,14 @@ class PeerBase(unittest.TestCase):
 
     def start(self, enabled=True):
         """A daemon process on the same ledger file (also used as a restart)."""
+        if getattr(self, "d", None) is not None:
+            self.ledger.close()              # the old process is gone: its connections go with it
+            self.d.close()
         self.ledger = b.Ledger(Path(self.tmp.name) / "l.db")
         self.d = b.Daemon(self.sqs, self.api, self.ledger, {LEAD: self.lead, WORK: self.work, OTHER: self.other},
                           "acme", now=lambda: NOW, names=NAMES, peer_enabled=enabled)
+        self.addCleanup(self.ledger.close)
+        self.addCleanup(self.d.close)
         self.d.peer_clock = lambda: time.time() + 10 ** 6   # every retry is due; backoff tests use real time
 
     def bind_all(self):
@@ -107,6 +112,7 @@ class PeerBase(unittest.TestCase):
 class BindingTests(PeerBase):
     def test_disabled_by_default(self):
         d = b.Daemon(self.sqs, self.api, self.ledger, {LEAD: self.lead}, "acme", names=NAMES)
+        self.addCleanup(d.close)
         tok, _ = d.bind("lead")
         with self.assertRaisesRegex(ValueError, "disabled"):
             d.peer_send(tok, "worker", "hi")
@@ -479,6 +485,7 @@ class FollowUpTests(PeerBase):
     def test_failed_token_write_keeps_the_current_binding(self):
         db = Path(self.tmp.name) / "cli.db"
         led = b.Ledger(db)
+        self.addCleanup(led.close)
         led.remember_agents({WORK: "worker"})
         tok, _ = led.bind("worker", WORK)
         cfg = Path(self.tmp.name) / "cfg.json"
@@ -487,7 +494,8 @@ class FollowUpTests(PeerBase):
         blocker.write_text("x")   # a file where the token directory should be
         with self.assertRaises(OSError):
             b.bind_cli(str(cfg), "worker", str(blocker / "worker.token"))
-        self.assertEqual(b.Ledger(db).bound(tok)["generation"], 1)
+        with b.Ledger(db) as chk:
+            self.assertEqual(chk.bound(tok)["generation"], 1)
 
 
 class PresenceTests(PeerBase):
@@ -534,6 +542,7 @@ class PresenceTests(PeerBase):
     def test_failed_publish_after_bind_leaves_no_raw_token(self):
         db = Path(self.tmp.name) / "cli3.db"
         led = b.Ledger(db)
+        self.addCleanup(led.close)
         led.remember_agents({WORK: "worker"})
         cfg = Path(self.tmp.name) / "cfg3.json"
         cfg.write_text(json.dumps({"ledger": str(db), "agents": {"worker": {}}}))
@@ -566,6 +575,7 @@ class PresenceTests(PeerBase):
     def test_failed_ledger_bind_leaves_the_old_token_file_and_binding(self):
         db = Path(self.tmp.name) / "cli2.db"
         led = b.Ledger(db)
+        self.addCleanup(led.close)
         led.remember_agents({WORK: "worker"})
         cfg = Path(self.tmp.name) / "cfg2.json"
         cfg.write_text(json.dumps({"ledger": str(db), "agents": {"worker": {}}}))
@@ -580,7 +590,8 @@ class PresenceTests(PeerBase):
         finally:
             b.Ledger.bind = real
         self.assertEqual(out.read_text(), old)
-        self.assertEqual(b.Ledger(db).bound(old)["generation"], 1)
+        with b.Ledger(db) as chk:
+            self.assertEqual(chk.bound(old)["generation"], 1)
         self.assertEqual([x.name for x in out.parent.iterdir()], ["worker.token"])   # no temp left behind
 
 
@@ -631,6 +642,7 @@ class SurfaceTests(PeerBase):
     def test_bind_cli_is_offline_owner_only_and_never_prints_the_token(self):
         db = Path(self.tmp.name) / "cli.db"
         led = b.Ledger(db)
+        self.addCleanup(led.close)
         led.remember_agents({WORK: "worker"})
         cfg = Path(self.tmp.name) / "cfg.json"
         cfg.write_text(json.dumps({"ledger": str(db), "agents": {"worker": {"adapter": "claude", "inbox": "x"}}}))
@@ -645,7 +657,8 @@ class SurfaceTests(PeerBase):
         token = out.read_text()
         self.assertTrue(all(token not in r.stdout + r.stderr for r in runs))
         self.assertEqual(stat.S_IMODE(out.stat().st_mode), 0o600)
-        self.assertEqual(b.Ledger(db).bound(token)["generation"], 2)
+        with b.Ledger(db) as chk:
+            self.assertEqual(chk.bound(token)["generation"], 2)
 
 
 if __name__ == "__main__":
