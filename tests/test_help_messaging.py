@@ -37,12 +37,23 @@ class MessagingHelp(unittest.TestCase):
         for where in ("MCP tools", "console", "oss status", "oss_inbox", "[ab:<id>"):
             self.assertIn(where, out)
 
-    def test_console_url_is_named_once_with_the_exp_host_noted(self):
+    def test_console_url_is_named_once_without_internal_refs(self):
         text = flat(helptext.MESSAGING)
         self.assertEqual(text.count("https://live.opensubspace.dev"), 1)
-        self.assertIn("exp deployment is https://app.opensubspace.dev", text)
+        self.assertNotIn("exp deployment", text)
+        self.assertNotIn("app.opensubspace.dev", text)
+        self.assertNotIn("agent-bridge", text)
         self.assertNotIn("alpha service", text)
-        self.assertIn("docs/CONSOLE.md", text)
+
+    def test_public_files_name_no_exp_host_or_private_repo(self):
+        """GH-SCAN-02: the README and all CLI help text (oss admin, oss approve, messaging) name only the live console."""
+        root = Path(__file__).resolve().parents[1]
+        for rel in ("README.md", "oss/cli.py", "oss/helptext.py"):
+            with self.subTest(file=rel):
+                body = (root / rel).read_text(encoding="utf-8")
+                self.assertNotIn("app.opensubspace.dev", body)
+                self.assertNotIn("agent-bridge", body)
+                self.assertNotIn("docs/CONSOLE.md", body)
 
     def test_receipts_do_not_claim_the_console_shows_state(self):
         text = flat(helptext.MESSAGING)
@@ -114,7 +125,8 @@ class MessagingHelp(unittest.TestCase):
             self.assertIn(step, section)
         flat_section = flat(section)
         self.assertIn("https://live.opensubspace.dev", flat_section)
-        self.assertIn("exp deployment", flat_section)
+        self.assertNotIn("exp deployment", flat_section)
+        self.assertNotIn("agent-bridge", flat_section)
         self.assertNotIn("alpha service", readme)
         self.assertIn("not delivery state", flat_section)
         self.assertIn("`bridged.json` is the daemon config you receive when you sign up", flat_section)

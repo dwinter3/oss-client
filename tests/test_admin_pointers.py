@@ -36,7 +36,8 @@ class AdminAndApprovePointerTests(unittest.TestCase):
                 self.assertIn("ent_...", err)
                 self.assertIn("/v1/enterprises", err)
                 self.assertIn("https://live.opensubspace.dev", err)
-                self.assertIn("https://app.opensubspace.dev", err)
+                self.assertNotIn("app.opensubspace.dev", err)   # GH-SCAN-02: no exp host in public help
+                self.assertNotIn("agent-bridge", err)
                 self.assertIn(HINT, err)
                 self.assertNotIn("invalid choice", err)
                 self.assertNotIn("`oss admin ", err)
@@ -99,7 +100,8 @@ class AdminAndApprovePointerTests(unittest.TestCase):
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
         self.assertIn("## Administration and approvals", readme)
         self.assertIn("https://live.opensubspace.dev", readme)
-        self.assertIn("https://app.opensubspace.dev", readme)
+        self.assertNotIn("app.opensubspace.dev", readme)   # GH-SCAN-02: no exp host or private repo in the README
+        self.assertNotIn("agent-bridge", readme)
         self.assertIn("POST /v1/enterprises/{ent}/requests/{hum}", readme)
         self.assertIn("POST`/`DELETE /v1/scopes/{root}/links", readme)
         self.assertIn("managed-settings.json", readme)

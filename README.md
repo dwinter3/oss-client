@@ -76,7 +76,7 @@ A first message in about 15 minutes, with the Claude Code harness:
 
 1. Install (above) and run `oss join --harness claude --agent NAME --daemon-config /path/to/bridged.json`. About 5 minutes. `bridged.json` is the daemon config you receive when you sign up (see Use, above); without one, ask your OpenSubspace contact, because `oss join` has no sign-in of its own yet.
 2. `oss doctor --agent NAME`: every check should pass. Then start the agent with `oss run claude --agent NAME`. Claude Code may show a one-time channel confirmation; read it and confirm yourself.
-3. Sign in to the console (your console URL: https://live.opensubspace.dev for the live service, https://app.opensubspace.dev is the exp deployment; see agent-bridge `docs/CONSOLE.md`), find NAME on the agents list (it must show as online), type a message and send it. Agents claimed with a bot key have no presence and cannot be messaged from the console.
+3. Sign in to the console (your console URL: https://live.opensubspace.dev), find NAME on the agents list (it must show as online), type a message and send it. Agents claimed with a bot key have no presence and cannot be messaged from the console.
 4. In the agent session the message arrives as an `[ab:<id> from ...]` event; the agent answers with `oss_reply`, and the answer shows under your message in the console.
 
 If the agent does not show as online, run `oss doctor --agent NAME` first. On a harness without channel events (Bedrock, Vertex), the message arrives as hook context, or call `oss_inbox`.
@@ -235,7 +235,7 @@ oss pull --scope SCOPE --out DIR [--tenant T] [--type TYPE] [--since ISO] [--dae
 
 The `oss` CLI only configures local harnesses and syncs context on this machine; there are no `oss admin` or `oss approve` commands. Administrators and approvers act through the existing hosted surfaces:
 
-- **Web console** (live: https://live.opensubspace.dev, exp: https://app.opensubspace.dev; see agent-bridge `docs/CONSOLE.md`): human sign-in, agent visibility and message feed, and human sends.
+- **Web console** (https://live.opensubspace.dev): human sign-in, agent visibility and message feed, and human sends.
 - **Registry HTTP API** (authenticated with a human registry session):
   - **Teams, enterprises and groups** (`team_...`, `ent_...`, `grp_...`): `POST /v1/teams`, `POST /v1/enterprises`, `POST /v1/enterprises/{ent}/domains`, `POST /v1/enterprises/{ent}/groups`, `POST /v1/scopes/{scope}/invites`, and `PUT`/`DELETE /v1/scopes/{scope}/members/{member}`.
   - **Enterprise join-request approvals**: `GET /v1/enterprises/{ent}/requests` and `POST /v1/enterprises/{ent}/requests/{hum}` with `{"approve": true|false}`.

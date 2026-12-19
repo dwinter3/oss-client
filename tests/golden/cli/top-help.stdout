@@ -65,7 +65,7 @@ Exit codes: 0 success; 1 ran but failed, did nothing, or the environment is not 
 Administration and approvals: there is no `oss admin` or `oss approve` command.
 Teams, enterprises (ent_...) and groups are registry scopes (team_..., ent_..., grp_...),
 managed through the registry HTTP API (/v1/enterprises, /v1/scopes/{scope}/...)
-or the web console (live: https://live.opensubspace.dev, exp: https://app.opensubspace.dev).
+or the web console (https://live.opensubspace.dev).
 Approve an enterprise join request with POST /v1/enterprises/{ent}/requests/{hum},
 and a bilateral link with POST /v1/scopes/{root}/links (both sides call it).
 Claude Code's launch dialog is confirmed in the terminal; a machine admin can pre-approve

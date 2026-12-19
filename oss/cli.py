@@ -1107,7 +1107,7 @@ _ADMIN_POINTER = (
     "there is no `oss admin` command. Teams, enterprises (ent_...) and groups are registry scopes "
     "(team_..., ent_..., grp_...), managed through the registry HTTP API "
     "(/v1/enterprises, /v1/scopes/{scope}/...) or the web console "
-    "(live: https://live.opensubspace.dev, exp: https://app.opensubspace.dev)"
+    "(https://live.opensubspace.dev)"
 )
 _APPROVE_POINTER = (
     "there is no `oss approve` command. Approve an enterprise join request with "
@@ -1133,7 +1133,7 @@ def main(argv=None):
                 + "Administration and approvals: there is no `oss admin` or `oss approve` command.\n"
                 + "Teams, enterprises (ent_...) and groups are registry scopes (team_..., ent_..., grp_...),\n"
                 + "managed through the registry HTTP API (/v1/enterprises, /v1/scopes/{scope}/...)\n"
-                + "or the web console (live: https://live.opensubspace.dev, exp: https://app.opensubspace.dev).\n"
+                + "or the web console (https://live.opensubspace.dev).\n"
                 + "Approve an enterprise join request with POST /v1/enterprises/{ent}/requests/{hum},\n"
                 + "and a bilateral link with POST /v1/scopes/{root}/links (both sides call it).\n"
                 + "Claude Code's launch dialog is confirmed in the terminal; a machine admin can pre-approve\n"
