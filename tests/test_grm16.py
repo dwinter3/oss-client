@@ -39,10 +39,12 @@ class Base(unittest.TestCase):
                        h / ".config/systemd/user/boss-oss.service", h / ".local/bin/other-tool", h / "Documents/notes.txt",
                        h / ".config/oss/keep.toml", h / ".local/share/ossify/x"]
         for p in self.ours + self.others:
-            p.parent.mkdir(parents=True, exist_ok=True)
-            if not p.exists():
-                p.write_text("x")
-        (self.ossh / "agents").mkdir(exist_ok=True) if not (self.ossh / "agents").is_dir() else None
+            if p.name in ("agents", "venv"):
+                p.mkdir(parents=True, exist_ok=True)
+            else:
+                p.parent.mkdir(parents=True, exist_ok=True)
+                if not p.exists():
+                    p.write_text("x")
         shim = h / ".local/bin/oss"
         shim.symlink_to(h / ".local/share/oss/venv/bin/oss")
         self.shim = shim
