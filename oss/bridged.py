@@ -47,7 +47,7 @@ UNCERTAIN_S = 86400   # a 403 that cannot be reconciled for a day is parked as u
 
 
 _ERR_EV = re.compile(r"fail|error|crash|abort|exception|unhandled|time-?d?-?out|corrupt", re.I)
-_WARN_EV = re.compile(r"retry|denied|refus|reject|stale|held|backoff|slow|uncertain|clock-jump|no-adapter|stuck|dropped|exceeded|poison|orphan|unknown|wake-down|wake-sub", re.I)
+_WARN_EV = re.compile(r"retry|denied|refus|reject|stale|held|backoff|slow|uncertain|clock-jump|no-adapter|stuck|dropped|exceeded|poison|orphan|unknown|wake-down|wake-sub|legacy", re.I)
 _SHIP = {"s": None}   # the LogShipper, when ship_logs is on
 
 
@@ -1876,6 +1876,11 @@ class Daemon:
             raise ValueError("reload is not configured on this daemon")
         with self.reload_lock:
             specs, now_dropins = self.reload_source()
+            specs, now_dropins = dict(specs), set(now_dropins)
+            for name in LAST_REFUSED & self.dropins:   # a drop-in that stopped verifying never changes or removes a loaded agent
+                if name in self.specs and name not in specs:
+                    specs[name] = self.specs[name]
+                    now_dropins.add(name)
             names = dict(self.names)
             adapters = dict(self.adapters)
             by_name = {n: a for a, n in names.items()}
@@ -2887,22 +2892,161 @@ def agents_dir(cfg, cfg_path):
     return Path(os.path.expanduser(cfg.get("agents_d") or (Path(cfg_path).resolve().parent / "agents.d")))
 
 
+# ---------------------------------------------------------------- drop-in manifest (SEC-DROPIN-MANIFEST)
+# agents.d/*.json adds agents to a running daemon. With "dropin_manifest": PATH in bridged.json, a drop-in loads only if the
+# manifest lists its name and the sha256 of its exact bytes, and its paths pass check_spec(). `oss join` writes the manifest
+# (mode 0600, under $OSS_HOME/state); a process that can only write into agents.d cannot add or change an agent.
+# Same-uid limit: a process that can also write the manifest can still forge an entry; see the README.
+DROPIN_EXEC_KEYS = {"codex": "codex", "opencode": "opencode", "agy": "agy"}   # adapter -> the spec field the daemon execs
+DROPIN_DATA_KEYS = ("inbox", "pull_inbox", "sessions", "home", "password_file")
+LAST_REFUSED = set()    # names the latest load_agents() refused; reload() keeps a known-good loaded spec for these
+
+
+def dropin_hash(raw):
+    return hashlib.sha256(raw).hexdigest()
+
+
+def _oss_home():
+    return Path(os.path.expanduser(os.environ.get("OSS_HOME") or "~/.oss"))
+
+
+def _unsafe_mode(path):
+    """World-writable (regular file or directory, sticky bit or not)."""
+    try:
+        return bool(os.stat(path).st_mode & 0o002)
+    except OSError:
+        return True
+
+
+def exec_roots():
+    home = _oss_home()
+    return [os.path.realpath(r) for r in (home / "bin", home / "versions", Path(os.path.expanduser("~")) / ".local" / "share" / "oss" / "venv")]
+
+
+def check_exec_path(value, recorded=None):
+    """None if `value` may be exec'd by the daemon, else a short reason. The path must be absolute, free of `..`, resolve to a
+    regular executable file inside an allowed root ($OSS_HOME/bin, the managed venvs) or be exactly the harness binary recorded
+    at join time (same path, same resolved target), and neither it nor its directory may be world-writable."""
+    if not isinstance(value, str) or not value or "\x00" in value:
+        return "not-a-path"
+    if not os.path.isabs(value):
+        return "relative-path"
+    if ".." in Path(value).parts:
+        return "dotdot"
+    try:
+        real = os.path.realpath(value)
+    except (OSError, ValueError):
+        return "unresolvable"
+    in_root = any(real == r or real.startswith(r + os.sep) for r in exec_roots())
+    is_recorded = bool(recorded) and value == recorded.get("path") and real == recorded.get("real")
+    if not (in_root or is_recorded):
+        lexical = [r for r in exec_roots() if os.path.normpath(value).startswith(r + os.sep)]
+        return "symlink-escape" if lexical else "outside-allowed-roots"
+    if not os.path.isfile(real) or not os.access(real, os.X_OK):
+        return "not-an-executable-file"
+    if _unsafe_mode(real) or _unsafe_mode(os.path.dirname(real)) or _unsafe_mode(os.path.dirname(value)):
+        return "world-writable"
+    return None
+
+
+def check_data_path(value):
+    if not isinstance(value, str) or not value or "\x00" in value:
+        return "not-a-path"
+    p = os.path.expanduser(value)
+    if not os.path.isabs(p):
+        return "relative-path"
+    if ".." in Path(p).parts:
+        return "dotdot"
+    d = os.path.dirname(os.path.realpath(p))
+    if os.path.isdir(d) and _unsafe_mode(d):
+        return "world-writable"
+    return None
+
+
+def check_spec(spec, entry=None):
+    """(reason, field) of the first bad path in a drop-in spec, or None. Fills in the recorded harness binary for an adapter whose
+    spec names none, so the daemon never resolves a bare command name through PATH for a manifest-listed agent."""
+    rec = (entry or {}).get("binary")
+    key = DROPIN_EXEC_KEYS.get(spec.get("adapter"))
+    if key and not spec.get(key) and rec:
+        spec[key] = rec["path"]
+    for field in set(DROPIN_EXEC_KEYS.values()):
+        if field in spec:
+            why = check_exec_path(spec[field], rec)
+            if why:
+                return why, field
+    for field in DROPIN_DATA_KEYS:
+        if spec.get(field) is not None:
+            why = check_data_path(spec[field])
+            if why:
+                return why, field
+    return None
+
+
+def read_dropin_manifest(path):
+    """{name: {sha256, binary?}}. Raises ValueError for anything but an owner-only regular file holding the expected JSON."""
+    st = os.lstat(path)
+    if not stat_is_regular(st) or st.st_uid != os.getuid() or st.st_mode & 0o077:
+        raise ValueError("manifest-not-owner-only-regular-file")
+    obj = json.loads(Path(path).read_text())
+    ents = obj.get("dropins") if isinstance(obj, dict) and obj.get("v") == 1 else None
+    if not isinstance(ents, dict) or any(not isinstance(v, dict) or not isinstance(v.get("sha256"), str) for v in ents.values()):
+        raise ValueError("manifest-malformed")
+    return ents
+
+
+def stat_is_regular(st):
+    import stat as _st
+    return _st.S_ISREG(st.st_mode)
+
+
+def _read_nofollow(path):
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    try:
+        return os.read(fd, REQ_MAX + 1)
+    finally:
+        os.close(fd)
+
+
+def warn_if_legacy(cfg):
+    """One WARN at start when drop-ins load without the hash manifest (the pre-SEC-DROPIN-MANIFEST behaviour)."""
+    if not cfg.get("dropin_manifest"):
+        log("dropin-manifest-legacy", note="agents.d drop-ins load without a hash manifest; run `oss join` to add dropin_manifest")
+        return True
+    return False
+
+
 def load_agents(cfg_path):
     """bridged.json agents plus agents.d/<name>.json drop-ins. Returns (specs by name, drop-in names).
 
     A drop-in is one JSON object (the adapter spec) in a file named <name>.json. It can never replace a
-    name already in bridged.json, and a malformed file is skipped with a log line, never fatal."""
+    name already in bridged.json, and a malformed file is skipped with a log line, never fatal.
+
+    With "dropin_manifest" set in bridged.json a drop-in loads only if listed with a matching sha256 of its exact bytes and with
+    safe paths; anything else logs `dropin-refused` (name and reason only, never content) and is skipped. Without the key the
+    old behaviour stays (legacy)."""
     cfg = json.loads(Path(cfg_path).read_text())
     specs = dict(cfg.get("agents", {}))
     dropins = set()
+    LAST_REFUSED.clear()
     d = agents_dir(cfg, cfg_path)
+    mpath = cfg.get("dropin_manifest")
+    manifest, manifest_bad = None, None
+    if mpath:
+        try:
+            manifest = read_dropin_manifest(os.path.expanduser(str(mpath)))
+        except (OSError, ValueError) as e:
+            manifest_bad = e.args[0] if isinstance(e, ValueError) and e.args and isinstance(e.args[0], str) and e.args[0].startswith("manifest-") else "manifest-unreadable"
     if d.is_dir():
         for f in sorted(d.glob("*.json")):
             name = f.stem
             try:
                 if f.is_symlink() or f.stat().st_size > REQ_MAX or not NAME_RE.match(name):
                     raise ValueError("bad file")
-                spec = json.loads(f.read_text())
+                raw = _read_nofollow(f)
+                if len(raw) > REQ_MAX:
+                    raise ValueError("bad file")
+                spec = json.loads(raw)
                 if not isinstance(spec, dict) or "adapter" not in spec:
                     raise ValueError("not an adapter spec")
             except (OSError, ValueError) as e:
@@ -2911,6 +3055,23 @@ def load_agents(cfg_path):
             if name in cfg.get("agents", {}):
                 log("dropin-ignored", name=name, reason="already in bridged.json")
                 continue
+            if mpath:
+                reason = field = None
+                ent = (manifest or {}).get(name)
+                if manifest_bad:
+                    reason = manifest_bad
+                elif ent is None:
+                    reason = "not-listed"
+                elif not hmac.compare_digest(str(ent["sha256"]), dropin_hash(raw)):
+                    reason = "hash-mismatch"
+                else:
+                    bad = check_spec(spec, ent)
+                    if bad:
+                        reason, field = "bad-path", bad[1] + ":" + bad[0]
+                if reason:
+                    LAST_REFUSED.add(name)
+                    log("dropin-refused", name=name, reason=reason, field=field)
+                    continue
             specs[name] = spec
             dropins.add(name)
     return specs, dropins
@@ -2965,6 +3126,7 @@ def main(argv=None):
         _SHIP["s"].start()
     # Config is keyed by agent name. Registering routes each one to this daemon and returns its agent_id,
     # which is what message rows carry. Register before sending, so new messages are stamped daemon.
+    warn_if_legacy(cfg)
     specs, dropins = load_agents(cfg_path)
     names = {api.register(name): name for name in specs}
     adapters = {aid: build_adapter(specs[name]) for aid, name in names.items()}

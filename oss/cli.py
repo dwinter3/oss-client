@@ -2,7 +2,7 @@
 import argparse, difflib, json, os, re, shutil, subprocess, sys, textwrap, time, urllib.parse
 from pathlib import Path
 
-from . import __version__, bridged, cli_args, files, paths
+from . import __version__, bridged, cli_args, dropins, files, paths
 from . import diag
 from . import helptext as helptopics   # not `helptext`: main() has a loop variable of that name
 from .daemonclient import ask
@@ -185,6 +185,7 @@ def _join_preview(a, mod, ctx, scope, cfg_path, sock, dropin, token_file, notes,
     say(f"  would write drop-in {_pretty(dropin, ctx)}" if cfg_path else f"  would write drop-in agents.d/{name}.json next to bridged.json")
     if cfg_path:
         say(f"  would reload the daemon on {_pretty(sock, ctx)}")
+    say(f"  would record the drop-in's sha256 in the manifest {_pretty(dropins.manifest_path(), ctx)} (the daemon loads only listed, unmodified drop-ins)")
     say(f"  would bind on the hub: token -> {_pretty(token_file, ctx)}")
     say(f"  would write {_pretty(ctx.agent_dir / 'agent.json', ctx)}")
     for n in notes:
@@ -256,6 +257,11 @@ def cmd_join(a):
                              f"  It must run a build with agents.d reload. If it is stopped, start it first; I never restart it for you.")
     dropin = (bridged.agents_dir(cfg, cfg_path) if cfg_path else Path("agents.d")) / f"{name}.json"
     token_file = adir / "token"
+    binary = dropins.recorded_binary(exe) if spec.get("adapter") in bridged.DROPIN_EXEC_KEYS else None
+    bad = bridged.check_spec(dict(spec), {"binary": binary})   # the same path rules the daemon applies at load time
+    if bad and not a.dry_run:
+        die(1, f"oss: refusing to join {name}: {bad[1]} is not an acceptable path ({bad[0]}). "
+               f"The daemon only runs absolute, non-world-writable harness binaries from $OSS_HOME/bin, the managed venv, or the one found on PATH at join time.")
     if a.dry_run:
         return _join_preview(a, mod, ctx, scope, cfg_path, sock, dropin, token_file, notes, cfg)
     say(f"oss join {name} ({a.harness}, wake={mod.WAKE})")
@@ -264,12 +270,17 @@ def cmd_join(a):
     prior_manifest = json.loads(json.dumps(manifest))
     prior_dropin = dropin.read_text() if dropin.is_file() else None
     prior_agent = (adir / "agent.json").read_text() if existed else None
+    prior_manifest_raw = dropins.read()[1]
     adir.mkdir(parents=True, mode=0o700, exist_ok=True)
     bound_now = False
     try:
         if prior_dropin is None or json.loads(prior_dropin) != spec:
             dropin.parent.mkdir(parents=True, exist_ok=True)
             files.atomic_write(dropin, json.dumps(spec, indent=2) + "\n", 0o600)
+        adopted = dropins.enable(cfg_path, cfg, dropin.parent)   # first join on an older install: adopt what agents.d holds now
+        if adopted:
+            say(f"  drop-in manifest enabled; adopted the drop-ins already in agents.d: {', '.join(adopted)} (review them: `oss leave` removes any you do not recognise)")
+        dropins.record(name, dropin.read_bytes(), binary)   # the daemon verifies this exact byte string at reload
         r = ask(sock, {"op": "reload"}, timeout=60)
         if not r.get("ok") or name not in r.get("agents", {}):
             raise RuntimeError(f"daemon reload failed: {r.get('error', 'agent not loaded')}")
@@ -307,6 +318,10 @@ def cmd_join(a):
             dropin.unlink(missing_ok=True)
         else:
             files.atomic_write(dropin, prior_dropin, 0o600)
+        try:
+            dropins.restore(prior_manifest_raw)
+        except Exception:  # noqa: BLE001
+            pass
         try:
             ask(sock, {"op": "reload"}, timeout=60)
         except OSError:
@@ -347,6 +362,10 @@ def _teardown(name, cfg_path, cfg, keep_binding, quiet=False, drop_dropin=True):
     dropin = bridged.agents_dir(cfg, cfg_path) / f"{name}.json"
     if drop_dropin:
         dropin.unlink(missing_ok=True)
+        try:
+            dropins.remove(name)
+        except OSError:
+            err("oss: could not update the drop-in manifest; the entry for the removed agent is harmless but stale")
         try:
             ask(socket_of(cfg), {"op": "reload"}, timeout=60)
         except OSError:
