@@ -301,6 +301,7 @@ class Robust(unittest.TestCase):
         ino = self.inbox.stat().st_ino
         with open(str(self.inbox) + ".cursor", "w") as fh:
             fh.write(f"{ino}:8\n")
+        os.chmod(str(self.inbox) + ".cursor", 0o600)      # an old two-field cursor still loads; a loose one is not trusted
         got = self.pump()
         self.assertEqual(got, ["MID-SECOND"])
         self.assertNotIn("MID-FIRST", "\n".join(got))
@@ -314,6 +315,7 @@ class Robust(unittest.TestCase):
         pino = self.pull.stat().st_ino
         with open(str(self.pull) + ".cursor", "w") as fh:
             fh.write(f"{pino}:8\n")
+        os.chmod(str(self.pull) + ".cursor", 0o600)
         body = "\n".join(self.pulls())
         self.assertIn("PULL-SECOND", body)
         self.assertNotIn("PULL-FIRST", body)

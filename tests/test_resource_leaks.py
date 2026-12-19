@@ -22,10 +22,12 @@ class Closed(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             cur = Path(d) / "inbox.pull.jsonl.cursor"
             cur.write_text("12345:678\n")
+            cur.chmod(0o600)      # a cursor this process wrote is 0600; a loose one is not trusted (PULL-CURSOR-02)
             got = []
             self.assertEqual(self.leaks(lambda: got.append(oss_mcp._read_cursor(str(cur)))), [])
             self.assertEqual(got, [(12345, 678)])
             cur.write_text("garbage")
+            cur.chmod(0o600)
             self.assertEqual(oss_mcp._read_cursor(str(cur)), (0, 0))
             self.assertEqual(oss_mcp._read_cursor(str(Path(d) / "missing")), (0, 0))
 
