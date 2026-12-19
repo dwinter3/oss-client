@@ -5,6 +5,8 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _localkey_isolation import setUpModule, tearDownModule  # noqa: E402,F401  (temp OSS_HOME, no real Keychain)
 from oss import cli, files                      # noqa: E402
 from oss.sync import capture, envelope, hydrate, settings   # noqa: E402
 from oss.sync.redact import Redactor            # noqa: E402

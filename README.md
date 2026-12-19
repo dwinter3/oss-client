@@ -133,7 +133,7 @@ Claude Code has no channels on these providers: a channel event is dropped by th
 Both commands are local, deterministic and make no network or model call. `capture` reads one harness's local history, memory and settings and writes redacted, normalised records. `hydrate` writes the memory-like records into another harness's native memory file.
 
 ```
-oss capture --harness claude|codex [--scope personal|team] [--since 7d] [--full] [--project P] [--workspace DIR] --out DIR
+oss capture --harness claude|codex [--scope personal|team] [--since 7d] [--full] [--project P] [--workspace DIR] [--plaintext] --out DIR
 oss hydrate --harness claude|codex --in DIR --workspace DIR [--agent NAME] [--include-own]
 oss hydrate --harness claude|codex --workspace DIR --remove
 ```
@@ -148,7 +148,11 @@ oss hydrate --harness claude|codex --workspace DIR --remove
 
 **Hydrate** writes `memory.fact` and `convention` records into `<workspace>/CLAUDE.md` (claude) or `<workspace>/AGENTS.md` (codex) inside one block marked `<!-- oss:sync begin ... -->` / `<!-- oss:sync end -->`. Re-running with the same input changes nothing; records from the target's own harness are skipped unless `--include-own`; the newest version of an edited memory wins. Imported text is re-scanned, cannot close the block or add comments, is capped in size, and the block says it carries no authority. With `--agent NAME` the block is recorded in that agent's manifest so `oss leave` removes it; `--remove` removes it by hand. A `.pre-oss` backup is made before the first edit of an existing file.
 
-**Envelope.** Each object is `{"v":1,"alg":"none","id","type","harness","scope","created_at","record":{...}}`; the routing fields stay in the clear for indexing and only `record` is encrypted once an encrypting alg exists. `alg` is a pluggable hook: only `none` is implemented now; `aes256gcm+kms` (client-side encryption, server stores ciphertext) is reserved and refused until the key service exists. Nothing captured leaves your machine in this build; `capture` makes no upload.
+**Envelope.** Each object is a JSON envelope whose routing fields (`v`, `alg`, `id`, `type`, `harness`, `scope`, `created_at`) stay in the clear for indexing. By default `capture` (and `pull`) write `alg: "local-aesgcm-v1"` objects: the record is encrypted with AES-256-GCM under a local key, with a fresh random nonce per object and the routing fields plus the object's path bound in as associated data, so an object copied to another id or path cannot be opened. `--plaintext` writes the old `alg: "none"` form (`"record"` in the clear) and prints a warning. `aes256gcm+kms` is what `oss push` uploads. Nothing captured leaves your machine by `capture`; it makes no upload.
+
+**Local at-rest key.** One 256-bit key per OSS home (`~/.oss`, or `$OSS_HOME`), created on first use with no network. On macOS it goes in the login Keychain (generic password, service `oss-local-at-rest`); otherwise, or if the Keychain cannot be used (or `OSS_LOCAL_KEY_BACKEND=file`), in `~/.oss/keys/local-at-rest.key` (mode 600, directory 700). It is read only when encrypting or decrypting and is never printed or logged. **Back it up or lose the objects:** encrypted objects can only be read on a machine that has this key, and `hydrate` and `push` stop with a clear error (writing nothing) if the key is missing or wrong. A key is never created just to read. Do not move objects between OSS homes without copying the key.
+
+**Migration.** Existing plaintext (`alg: none`) objects still read, in `hydrate` and `push`, mixed freely with encrypted ones. They are not rewritten automatically. To encrypt an old tree, capture again into a new `--out` (objects are keyed by content hash) and delete the old directory.
 
 ### What capture reads and hydrate writes
 
@@ -226,7 +230,7 @@ oss push --scope SCOPE [--tenant T] [--in DIR] [--from personal|team] [--daemon-
 oss pull --scope SCOPE --out DIR [--tenant T] [--type TYPE] [--since ISO] [--daemon-config bridged.json]
 ```
 
-`SCOPE` is a registry scope id (`team_...`, `ent_...`, `grp_...`) you or your agent belong to. `push` reads what `oss capture` wrote (`--in`, default `~/.oss/context`; `--from` picks the local capture scope to send), **encrypts every record on this machine** and uploads only ciphertext. `pull` lists the scope, downloads, checks sha256 and routing fields, decrypts, and writes the same `<scope>/<harness>/<type>/<yyyy>/<id>.json.enc` tree `capture` writes, so `oss hydrate --in DIR` works on it.
+`SCOPE` is a registry scope id (`team_...`, `ent_...`, `grp_...`) you or your agent belong to. `push` reads what `oss capture` wrote (`--in`, default `~/.oss/context`; `--from` picks the local capture scope to send), **encrypts every record on this machine** and uploads only ciphertext. `pull` lists the scope, downloads, checks sha256 and routing fields, decrypts, then re-encrypts under the local at-rest key (`--plaintext` to opt out, with a warning) and writes the same `<scope>/<harness>/<type>/<yyyy>/<id>.json.enc` tree `capture` writes, so `oss hydrate --in DIR` works on it.
 
 - **Envelope `aes256gcm+kms`.** One AES-256-GCM data key per batch of 25 objects, generated and wrapped by the service's KMS key for that scope (encryption context: tenant and scope, so a key wrapped for one scope cannot be unwrapped for another). Each object has a fresh random nonce. `id`, `type`, `harness`, `scope`, `created_at`, `alg`, `kid` and `v` stay readable (the service routes and indexes by them) and are bound to the ciphertext as AAD: editing any of them, or moving a ciphertext to another id or scope, fails decryption. The header carries `alg`, `kid`, `wrapped_key` and `nonce`.
 - **Nothing plaintext leaves the machine.** Every byte string is checked by a final gate (`crypto.refuse_plaintext`) before upload: anything with `alg: none` or a `record` field is refused and the command exits non-zero. The service refuses `alg: none` too, and re-checks each stored object's shape before it becomes visible.

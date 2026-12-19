@@ -113,6 +113,11 @@ class T(unittest.TestCase):
         self.td = tempfile.TemporaryDirectory()
         self.root = Path(self.td.name)
         self.addCleanup(self.td.cleanup)
+        # the local at-rest key lives under OSS_HOME and never in the real Keychain: tests must not touch either
+        for k, v in (("OSS_HOME", str(self.root / "ossh-t")), ("OSS_LOCAL_KEY_BACKEND", "file")):
+            old = os.environ.get(k)
+            os.environ[k] = v
+            self.addCleanup(lambda k=k, old=old: os.environ.pop(k, None) if old is None else os.environ.__setitem__(k, old))
 
 
 class TestCrypto(T):
@@ -213,7 +218,7 @@ class TestPushPull(T):
         for key in self.svc.objects:
             self.assertTrue(key.startswith(f"tenants/{TENANT}/{SCOPE}/"))
         out = self.root / "pulled"
-        p = store.pull(self.svc, SCOPE, out, TENANT)
+        p = store.pull(self.svc, SCOPE, out, TENANT, plaintext=True)
         self.assertEqual((p["written"], p["failed"]), (total, []))
         want = {k.replace("personal/", f"{SCOPE}/", 1): json.loads(v) for k, v in tree(self.cap).items()}
         got = {k: json.loads(v) for k, v in tree(out).items()}
