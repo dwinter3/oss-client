@@ -1,6 +1,7 @@
 """TOOL-CI-04: the parallel CI runner names a version that exits nonzero, and keeps each version's HOME apart."""
-import shutil
+import stat
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -72,77 +73,53 @@ class CiMatrix(unittest.TestCase):
         self.assertIn("python 3.11: Ran 1 test in 0.001s, wall ", res.stdout)
 
 
-class CiMatrixOnCodeBuild(unittest.TestCase):
-    """main's buildspec still calls tools/test.sh four times. CodeBuild coalesces that into one matrix."""
-
-    def _run(self, build_id, cmd, hits, minor):
-        env = {
-            "PATH": "/usr/bin:/bin",
-            "HOME": str(hits.parent),
-            "TMPDIR": str(hits.parent),
-            "CODEBUILD_BUILD_ID": build_id,
-            "OSS_CI_MATRIX_CMD": cmd,
-            "OSS_TEST_CMD": f"uv run --python {minor} python",
-        }
-        return subprocess.run(
-            ["/bin/sh", str(ROOT / "tools" / "test.sh")],
-            capture_output=True, text=True, env=env, cwd=str(ROOT), timeout=30,
-        )
-
-    def test_four_sequential_commands_run_the_matrix_once(self):
+class CodeBuildDoesNotStartTheMatrix(unittest.TestCase):
+    def test_codebuild_and_the_uv_command_run_one_suite(self):
         with tempfile.TemporaryDirectory() as t:
-            hits = Path(t) / "hits"
-            build_id = "unit-" + Path(t).name
-            slot = Path("/tmp") / f"oss-ci-matrix.{build_id}"
-            cmd = f'echo "$OSS_CI_PY" >> "{hits}"; echo "Ran 4 tests in 0.002s"'
-            try:
-                first = self._run(build_id, cmd, hits, "3.11")
-                self.assertEqual(first.returncode, 0, first.stdout + first.stderr)
-                self.assertIn("python 3.11: Ran 4 tests in 0.002s, wall ", first.stdout)
-                self.assertIn("python 3.14: Ran 4 tests in 0.002s, wall ", first.stdout)
-                second = self._run(build_id, cmd, hits, "3.12")
-                self.assertEqual(second.returncode, 0, second.stdout + second.stderr)
-                self.assertNotIn("python 3.11:", second.stdout)
-                lines = sorted(x for x in hits.read_text().splitlines() if x)
-                self.assertEqual(lines, ["3.11", "3.12", "3.13", "3.14"])
-            finally:
-                shutil.rmtree(slot, ignore_errors=True)
-
-    def test_a_nonzero_matrix_is_reused_by_the_later_commands(self):
-        with tempfile.TemporaryDirectory() as t:
-            hits = Path(t) / "hits"
-            build_id = "unit-" + Path(t).name
-            slot = Path("/tmp") / f"oss-ci-matrix.{build_id}"
-            cmd = f'echo "$OSS_CI_PY" >> "{hits}"; echo "Ran 2 tests in 0.010s"; test "$OSS_CI_PY" != 3.12'
-            try:
-                first = self._run(build_id, cmd, hits, "3.11")
-                blob = first.stdout + first.stderr
-                self.assertNotEqual(first.returncode, 0, blob)
-                self.assertIn("python 3.12: exit ", first.stdout)
-                second = self._run(build_id, cmd, hits, "3.14")
-                self.assertEqual(second.returncode, first.returncode)
-                self.assertNotIn("python 3.12:", second.stdout)
-                lines = sorted(x for x in hits.read_text().splitlines() if x)
-                self.assertEqual(lines, ["3.11", "3.12", "3.13", "3.14"])
-            finally:
-                shutil.rmtree(slot, ignore_errors=True)
-
-    def test_without_codebuild_the_uv_command_stays_a_single_run(self):
-        with tempfile.TemporaryDirectory() as t:
-            hits = Path(t) / "hits"
+            root = Path(t)
+            tests = root / "tests"
+            tests.mkdir()
+            (tests / "test_ok.py").write_text(
+                "import unittest\nclass T(unittest.TestCase):\n    def test_a(self): pass\n"
+            )
+            tools = root / "tools"
+            tools.mkdir()
+            (tools / "test.sh").write_text((ROOT / "tools" / "test.sh").read_text())
+            bindir = root / "bin"
+            bindir.mkdir()
+            uv = bindir / "uv"
+            uv.write_text(
+                "#!/bin/sh\n"
+                "while [ $# -gt 0 ]; do\n"
+                "  if [ \"$1\" = python ]; then shift; exec \"$OSS_CI_REAL_PY\" \"$@\"; fi\n"
+                "  shift\n"
+                "done\n"
+                "exit 2\n"
+            )
+            uv.chmod(uv.stat().st_mode | stat.S_IEXEC)
+            marker = root / "matrix-started"
+            build_id = "unit-" + root.name
             env = {
-                "PATH": "/usr/bin:/bin",
+                "PATH": f"{bindir}:/usr/bin:/bin",
                 "HOME": t,
                 "TMPDIR": t,
-                "OSS_CI_MATRIX_CMD": f'echo ran >> "{hits}"',
-                "OSS_TEST_CMD": "uv run --python 3.11 python",
+                "CODEBUILD_BUILD_ID": build_id,
+                "OSS_TEST_CMD": "uv run --python 3.13 python",
+                "OSS_CI_MATRIX_CMD": f'echo started > "{marker}"',
+                "OSS_CI_REAL_PY": sys.executable,
             }
             res = subprocess.run(
-                ["/bin/sh", str(ROOT / "tools" / "test.sh")],
-                capture_output=True, text=True, env=env, cwd=str(ROOT), timeout=30,
+                ["/bin/sh", str(tools / "test.sh")],
+                capture_output=True, text=True, env=env, cwd=t, timeout=30,
             )
-            self.assertNotEqual(res.returncode, 0, res.stdout + res.stderr)
-            self.assertFalse(hits.exists())
+            blob = res.stdout + res.stderr
+            self.assertEqual(res.returncode, 0, blob)
+            self.assertEqual(res.stdout.count("Ran 1 test"), 1, blob)
+            self.assertNotIn("ci-matrix", blob)
+            self.assertNotIn("python 3.11:", blob)
+            self.assertFalse(marker.exists())
+            self.assertFalse((Path("/tmp") / f"oss-ci-matrix.{build_id}").exists())
+            self.assertFalse((root / ".venv").exists())
 
 
 if __name__ == "__main__":
