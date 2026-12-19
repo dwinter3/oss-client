@@ -25,7 +25,8 @@ launch() {
         {
             set -e
             echo "python $ver start $(date -u +%Y-%m-%dT%H:%M:%SZ)"
-            export HOME="$dir/home" TMPDIR="$dir/tmp" OSS_HOME="$dir/oss" OSS_CI_PY="$ver"
+            # OSS_CI_MATRIX_CHILD stops the child test.sh from starting another matrix.
+            export HOME="$dir/home" TMPDIR="$dir/tmp" OSS_HOME="$dir/oss" OSS_CI_PY="$ver" OSS_CI_MATRIX_CHILD=1
             if [ -n "${OSS_CI_MATRIX_CMD:-}" ]; then
                 sh -c "$OSS_CI_MATRIX_CMD"
             else

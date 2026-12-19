@@ -9,6 +9,8 @@
 #   OSS_TEST_CMD='uv run --python 3.13 python' tools/test.sh   use that interpreter command instead of building .venv (CI does)
 #
 # ResourceWarning is an error here (see the end of this file). CI runs this same gate on 3.11 through 3.14 at once.
+# The poller runs main's buildspec, which calls this script once per version. Inside CodeBuild the first of
+# those calls runs tools/ci-matrix.sh (all four at once) and the later calls reuse that result.
 # Idempotent: creates .venv once, reinstalls only when pyproject.toml or the Python changed. Exit status is unittest's.
 # Never touches your HOME config: pip ignores user and global pip config, and nothing is written outside the repo's .venv
 # (pip's download cache aside).
@@ -17,9 +19,39 @@ set -eu
 root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$root"
 
+# main's buildspec is four sequential commands. Coalesce them only in CodeBuild, and only for the
+# exact uv invocations that buildspec uses, so a local OSS_TEST_CMD stays a single run.
+if [ -n "${CODEBUILD_BUILD_ID:-}" ] && [ -z "${OSS_CI_MATRIX_CHILD:-}" ] && [ "$#" -eq 0 ]; then
+    case ${OSS_TEST_CMD:-} in
+        'uv run --python 3.11 python'|'uv run --python 3.12 python'|'uv run --python 3.13 python'|'uv run --python 3.14 python')
+            slot="/tmp/oss-ci-matrix.${CODEBUILD_BUILD_ID}"
+            if mkdir "$slot" 2>/dev/null; then
+                rc=0
+                sh "$root/tools/ci-matrix.sh" || rc=$?
+                printf '%s\n' "$rc" > "$slot/rc"
+                exit "$rc"
+            fi
+            while [ ! -f "$slot/rc" ]; do
+                sleep 1
+            done
+            rc=$(cat "$slot/rc")
+            case $rc in ''|*[!0-9]*) rc=1 ;; esac
+            exit "$rc"
+            ;;
+    esac
+fi
+
 if [ -n "${OSS_TEST_CMD:-}" ]; then
     # CI: the interpreter command comes from the caller (CodeBuild passes `uv run --python 3.13 python`, which already has the
     # package and its dependencies), so no venv is built and the same gate and output scan below apply. Words are split on purpose.
+    # Interpreter builds go under the uv cache path the buildspec already keeps.
+    if [ -n "${UV_CACHE_DIR:-}" ]; then
+        UV_PYTHON_INSTALL_DIR=${UV_PYTHON_INSTALL_DIR:-$UV_CACHE_DIR/python}
+        export UV_PYTHON_INSTALL_DIR
+        mkdir -p "$UV_PYTHON_INSTALL_DIR"
+        UV_LINK_MODE=${UV_LINK_MODE:-copy}
+        export UV_LINK_MODE
+    fi
     runner=$OSS_TEST_CMD
 else
     want=${OSS_TEST_PYTHON:-3.13}          # CI's Python minor version; override with OSS_TEST_PYTHON=3.12 etc.
