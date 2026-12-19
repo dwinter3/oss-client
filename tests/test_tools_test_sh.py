@@ -37,9 +37,41 @@ class ToolsTestSh(unittest.TestCase):
 
     def test_it_matches_what_ci_runs(self):
         ci = (ROOT / "ci" / "buildspec-ci.yml").read_text()
-        self.assertIn("python -m unittest discover -s tests", ci)
+        # TOOL-CI-02: CI runs the same script (so the ResourceWarning gate and output scan apply), with uv's interpreter
+        self.assertIn("OSS_TEST_CMD='uv run --python 3.13 python' sh tools/test.sh", ci)
+        self.assertNotIn("python -m unittest discover", ci)
         want = re.search(r"--python (\d+\.\d+)", ci).group(1)
         self.assertIn(f"OSS_TEST_PYTHON:-{want}", SCRIPT.read_text(), "tools/test.sh must default to the Python minor CI uses")
+
+    def test_oss_test_cmd_replaces_the_venv_and_keeps_the_gate(self):
+        """TOOL-CI-02: with OSS_TEST_CMD the script builds no venv, runs that command, and still fails on a ResourceWarning."""
+        with tempfile.TemporaryDirectory() as t:
+            tests = Path(t) / "tests"
+            tests.mkdir()
+            (tests / "test_ok.py").write_text("import unittest\nclass T(unittest.TestCase):\n    def test_a(self): pass\n")
+            # the script cd's to its own repo root, so copy it beside a tests dir of our own
+            (Path(t) / "tools").mkdir()
+            (Path(t) / "tools" / "test.sh").write_text(SCRIPT.read_text())
+            (Path(t) / "pyproject.toml").write_text("")
+            env = {"PATH": "/usr/bin:/bin", "HOME": t, "TMPDIR": t, "OSS_TEST_CMD": sys.executable}
+            def go():
+                return subprocess.run(["/bin/sh", str(Path(t) / "tools" / "test.sh")], capture_output=True, text=True, env=env, cwd=t, timeout=60)
+            ok = go()
+            self.assertEqual(ok.returncode, 0, ok.stdout + ok.stderr)
+            self.assertIn("Ran 1 test", ok.stdout)
+            self.assertFalse((Path(t) / ".venv").exists())               # no venv, no pip
+            (tests / "test_leak.py").write_text(
+                "import gc, unittest\nclass T(unittest.TestCase):\n    def test_leak(self):\n"
+                "        class H: pass\n        h = H(); h.f = open(__file__); h.me = h   # a cycle: only 'Exception ignored' at collection\n"
+                "        del h\n        self.addCleanup(gc.collect)\n")
+            bad = go()
+            self.assertNotEqual(bad.returncode, 0, bad.stdout + bad.stderr)   # unittest says OK; the scan fails the run
+            self.assertIn("ResourceWarning", bad.stdout + bad.stderr)
+            self.assertIn("ResourceWarning in the test output", bad.stderr)
+            (tests / "test_leak.py").unlink()
+            (tests / "test_fail.py").write_text("import unittest\nclass T(unittest.TestCase):\n    def test_f(self): self.fail('x')\n")
+            failed = go()
+            self.assertEqual(failed.returncode, 1)                           # unittest's own status passes through
 
     def test_it_never_writes_user_config(self):
         text = SCRIPT.read_text()

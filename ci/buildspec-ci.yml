@@ -12,7 +12,7 @@ phases:
       - pip install uv
   build:
     commands:
-      - uv run --python 3.13 python -m unittest discover -s tests
+      - OSS_TEST_CMD='uv run --python 3.13 python' sh tools/test.sh
 cache:
   paths:
     - /root/.cache/uv/**/*
