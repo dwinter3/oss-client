@@ -64,11 +64,39 @@ class UpdateHelp(unittest.TestCase):
         self.assertIn("does nothing (unless --from or --tag is given) until --unpin; it does not install VERSION", out)
         self.assertIn("--unpin remove the pin set by --pin, so `oss update` installs new releases again", out)
 
+    def test_from_and_tag_describe_their_sources_and_pin_override(self):
+        rc, out, _ = run("update", "--help")
+        self.assertEqual(rc, 0)
+        self.assertIn("--from SOURCE install this local oss_client wheel instead of downloading a release; overrides an update pin", out)
+        self.assertIn("--tag TAG download and install this release tag from --repo instead of the latest release; overrides an update pin", out)
+
     def test_the_pin_claims_match_the_installer(self):
         src = (ROOT / "oss" / "installer.py").read_text()
         self.assertIn("if pin and not a.source and not a.tag:", src)       # the no-op the help describes
         self.assertIn('(home / "pin").write_text(a.pin', src)               # pin records, never installs
         self.assertIn('(home / "pin").unlink(missing_ok=True)', src)
+
+
+class SelfInstallHelp(unittest.TestCase):
+    def test_description_covers_purpose_managed_venv_shims_and_when_to_use(self):
+        rc, out, _ = run("self-install", "--help")
+        self.assertEqual(rc, 0)
+        for want in ("Install a downloaded oss_client wheel into a versioned, uv-managed virtual environment under OSS_HOME",
+                     "flip the stable oss and oss-shim symlinks to it",
+                     "Use this for the first install from a downloaded wheel",
+                     "use `oss update` for later upgrades"):
+            self.assertIn(want, out)
+
+    def test_wheel_describes_the_required_existing_file_and_name(self):
+        rc, out, _ = run("self-install", "--help")
+        self.assertEqual(rc, 0)
+        self.assertIn("--wheel WHEEL path to an existing downloaded file named", out)
+        self.assertIn("oss_client-<version>-<python>-<abi>-<platform>.whl", out)
+
+    def test_common_options_include_the_user_facing_install_command(self):
+        rc, out, _ = run("--help")
+        self.assertEqual(rc, 0)
+        self.assertIn("self-install --wheel WHEEL", out)
 
 
 class TopLevelOptions(unittest.TestCase):

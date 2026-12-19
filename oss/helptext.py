@@ -8,12 +8,16 @@ LEAVE_DESCRIPTION = ("Undo `oss join` for one agent: the harness config edits jo
                      "daemon is not stopped or restarted.")
 UPDATE_HELP = ("install a newer signed release (checksum and attestation checked, stable symlinks flipped, rolled back if it fails); "
                "--rollback returns to the previous version")
+SELF_INSTALL_HELP = "first install from a downloaded wheel into the managed venv"
+SELF_INSTALL_DESCRIPTION = ("Install a downloaded oss_client wheel into a versioned, uv-managed virtual environment under OSS_HOME, then flip the stable "
+                            "oss and oss-shim symlinks to it. Use this for the first install from a downloaded wheel; use `oss update` for later upgrades.")
 COMMON_OPTIONS = ("Common options (run `oss <command> --help` for all of them):\n"
                   "  join    --harness H --agent NAME [--scope S] [--workspace DIR] [--daemon-config FILE] [--dry-run]\n"
                   "  leave   --agent NAME [--keep-binding]\n"
                   "  run     --harness H --agent NAME [--print] [-- harness args]\n"
                   "  doctor  [--agent NAME] [--json]\n"
-                  "  update  [--from WHEEL] [--tag TAG] [--rollback] [--pin VERSION | --unpin]")
+                  "  update  [--from WHEEL] [--tag TAG] [--rollback] [--pin VERSION | --unpin]\n"
+                  "  self-install --wheel WHEEL")
 
 MESSAGING_EPILOG = ("Sending and reading messages: the oss command only sets things up. Messaging itself happens inside your\n"
                     "agent (MCP tools) or in the web console. Run `oss help messaging` for where each job lives.")
