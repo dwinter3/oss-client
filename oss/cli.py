@@ -348,16 +348,47 @@ def _doctor_agent(name, human=True):
     return 1 if bad else 0
 
 
+def _redact_home(text):
+    s = str(text)
+    homes = sorted({str(Path.home()), str(Path.home().resolve())}, key=len, reverse=True)
+    for h in homes:
+        if h and h != "/":
+            s = s.replace(h, "~")
+    return s
+
+
 def cmd_doctor(a):
     if a.agent:
         reject_placeholder_name(a.agent)
         if a.json:
-            c = doctor_checks(a.agent)
-            print(json.dumps([{"check": x, "ok": o is not False, "detail": d} for x, o, d in c]))
-            return 1 if any(o is False for _, o, _ in c) else 0
+            raw = doctor_checks(a.agent)
+            checks = [{"name": x, "ok": o is not False, "detail": _redact_home(d)} for x, o, d in raw]
+            ok = all(c["ok"] for c in checks)
+            say(json.dumps({
+                "version": __version__,
+                "home": _redact_home(paths.home()),
+                "agents": [a.agent],
+                "checks": checks,
+                "ok": ok,
+            }, indent=2))
+            return 0 if ok else 1
         return _doctor_agent(a.agent)
     root = paths.home() / "agents"
     names = sorted(p.name for p in root.iterdir() if (p / "agent.json").is_file()) if root.is_dir() else []
+    if a.json:
+        checks = []
+        for n in names:
+            for x, o, d in doctor_checks(n):
+                checks.append({"agent": n, "name": x, "ok": o is not False, "detail": _redact_home(d)})
+        ok = all(c["ok"] for c in checks)
+        say(json.dumps({
+            "version": __version__,
+            "home": _redact_home(paths.home()),
+            "agents": names,
+            "checks": checks,
+            "ok": ok,
+        }, indent=2))
+        return 0 if ok else 1
     say(f"oss {__version__} home={paths.home()} agents={names or 'none'}")
     rc = 0
     for n in names:
