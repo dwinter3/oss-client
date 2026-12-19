@@ -64,6 +64,9 @@ class Doctor(Env):
         self.isolated()
         (self.root / "bare" / "config.json").write_text(json.dumps({"daemon_config": str(self.cfg)}))
         self.srv.close()
+        # on Linux, closing the listener does not wake a thread blocked in accept(), so the fake daemon can still answer;
+        # removing the socket path makes it unreachable on every platform (as test_dead_daemon_with_an_agent_is_a_failure does)
+        os.unlink(self.root / "d.sock") if (self.root / "d.sock").exists() else None
         rc, d, _ = self.jdoc()
         by = {c["name"]: c for c in d["checks"]}
         self.assertEqual(by["daemon config"]["status"], "ok")
