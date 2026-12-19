@@ -50,7 +50,7 @@ oss leave --agent NAME
 
 `oss --help` states the same convention in one line. There is no exit 3: a missing daemon config, a daemon that is not answering, and a harness binary that is not on PATH are exit 1, the same as any other command that ran and could not finish.
 
-`oss update` and `oss self-install` follow the same convention. A malformed wheel name or path is exit 2. Missing `uv` or `gh`, network or install failures, checksum or attestation mismatches, failed smoke tests, and a rollback with no previous version are exit 1.
+`oss update` and `oss self-install` follow the same convention. A malformed wheel name or path is exit 2. Missing `uv` or `gh`, network or install failures, a checksum mismatch, failed smoke tests, and a rollback with no previous version are exit 1.
 
 | Code | When |
 |---|---|
