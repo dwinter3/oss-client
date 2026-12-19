@@ -1633,8 +1633,10 @@ class ClaudeChannel:
         count: otherwise appending a fake with a future message id would make the daemon think the real one was delivered."""
         try:
             with open(path, "rb") as fh:
+                st_file = os.fstat(fh.fileno())
                 data = fh.read() if limit is None else fh.read(limit)
-                ino = os.fstat(fh.fileno()).st_ino
+                ino = st_file.st_ino
+                file_size = st_file.st_size
         except FileNotFoundError:
             return
         try:
@@ -1643,6 +1645,9 @@ class ClaudeChannel:
             log("inbox-key-unusable", error=str(e)[:80])
             return
         role = "pull" if Path(path) == self.pull_inbox else "inbox"
+        key_path = inbox_key_path(self.inbox)
+        if k is not None:
+            _sig.observe(key_path, k["legacy"], role, ino, file_size)
         off = 0
         while b"\n" in data:
             line, data = data.split(b"\n", 1)
@@ -1654,7 +1659,8 @@ class ClaudeChannel:
             if not (isinstance(rec, dict) and rec.get("id")):
                 continue
             if k is not None:
-                why = _sig.reject_reason(k["key"], k["legacy"], role, self.agent or None, rec, ino, off)
+                why = _sig.reject_reason(k["key"], k["legacy"], role, self.agent or None, rec, ino, off,
+                                         path, file_size, key_path)
                 if why:
                     log("inbox-record-rejected", reason=why, offset=off, file=Path(path).name)
                     continue
