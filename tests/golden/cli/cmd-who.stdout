@@ -1,0 +1,9 @@
+usage: oss who [-h]
+
+Presence lives in the web console today: the hub offers it only to a signed-in
+console session, so this command exits 2 with the console pointer. `oss
+status` is the short list of agents joined on this machine; `oss doctor` is
+the checklist.
+
+options:
+  -h, --help  show this help message and exit

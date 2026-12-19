@@ -1,0 +1,30 @@
+usage: oss capture [-h] --harness {claude,codex} --out OUT
+                   [--scope {personal,team}] [--since SINCE] [--full]
+                   [--agent AGENT] [--project PROJECT] [--workspace WORKSPACE]
+                   [--alg ALG]
+
+options:
+  -h, --help            show this help message and exit
+  --harness {claude,codex}
+                        whose local history to read; capture supports only
+                        claude (Claude Code) and codex (OpenAI Codex CLI), not
+                        the other harnesses
+  --out OUT             directory for
+                        <scope>/<harness>/<type>/<yyyy>/<id>.json.enc objects
+                        and summary.json
+  --scope {personal,team}
+                        who the records are for: personal (only you) or team
+                        (shareable with your team when pushed); not the same
+                        as `oss join --scope`
+  --since SINCE         only newer than this: 7d, 12h, a date or an ISO time
+  --full                keep full turn text (default: short excerpt, tool
+                        names, file refs)
+  --agent AGENT         agent name recorded in provenance (default: the
+                        harness name)
+  --project PROJECT     claude: project dir name or workspace path
+                        (repeatable; default all)
+  --workspace WORKSPACE
+                        project directory whose CLAUDE.md / AGENTS.md /
+                        project settings to read
+  --alg ALG             envelope algorithm; capture writes local 'none'
+                        objects, `oss push` encrypts them as it uploads

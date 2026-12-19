@@ -1,0 +1,18 @@
+usage: oss uninstall [-h] [--dry-run] [--yes] [--keep-agents] [--purge]
+
+Remove oss from this machine. First each joined agent is unbound on the hub
+(as `oss leave` does); then these, and nothing else, are deleted: $OSS_HOME
+(default ~/.oss), ~/.local/share/oss, ~/.local/bin/oss when it points there,
+LaunchAgents named com.opensubspace.*, dev.opensubspace.*, oss.* or oss-*,
+systemd user units oss.service or oss-*.service, and with --purge
+~/.config/oss. Use --dry-run to list the exact paths. It asks first unless you
+pass --yes. A second run does nothing and exits 0.
+
+options:
+  -h, --help     show this help message and exit
+  --dry-run      list exactly what would be unbound and removed, and change
+                 nothing
+  --yes          do not ask for confirmation
+  --keep-agents  do not unbind agents on the hub first (their hub bindings
+                 then stay until revoked in the console)
+  --purge        also delete ~/.config/oss

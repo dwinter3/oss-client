@@ -1,0 +1,34 @@
+usage: oss join --harness HARNESS --agent NAME [options]
+
+options:
+  -h, --help            show this help message and exit
+  --harness {agy,claude,codex,grok,kimi,opencode}
+                        which coding agent to wire up: claude = Claude Code,
+                        codex = OpenAI Codex CLI, agy = Antigravity (its
+                        config lives under ~/.gemini), grok = Grok Build, kimi
+                        = Kimi Code, opencode = OpenCode
+  --agent AGENT         the name this agent will have on OSS (its identity on
+                        this machine)
+  --session, --conversation SESSION
+                        opencode session / codex thread / agy conversation id
+  --scope SCOPE         where the harness config is written: project (this
+                        workspace only), local (this workspace, not shared),
+                        or user (every session on the machine); each harness
+                        offers only some, default differs (claude:
+                        project|local; codex: user|project; agy: user; grok,
+                        kimi, opencode: project|user)
+  --workspace WORKSPACE
+                        project dir for project-scope config (default
+                        ~/.oss/agents/<name>/workspace)
+  --daemon-config DAEMON_CONFIG
+                        the daemon's bridged.json (remembered after the first
+                        use)
+  --share-logs {yes,no}
+                        answer the log-sharing question without a prompt
+                        (default: ask on a terminal, otherwise off)
+  --replace             overwrite an existing differing oss entry
+  --dry-run             print the plan (harness, agent, workspace, daemon
+                        config and hub host, files it would write) and change
+                        nothing; exit 0 if the plan is valid, 2 for a bad name
+                        or option, 1 if a real join would stop (a conflict, or
+                        a missing daemon config file)

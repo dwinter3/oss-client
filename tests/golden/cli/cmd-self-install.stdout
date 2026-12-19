@@ -1,0 +1,11 @@
+usage: oss self-install [-h] --wheel WHEEL
+
+Install a downloaded oss_client wheel into a versioned, uv-managed virtual
+environment under OSS_HOME, then flip the stable oss and oss-shim symlinks to
+it. Use this for the first install from a downloaded wheel; use `oss update`
+for later upgrades.
+
+options:
+  -h, --help     show this help message and exit
+  --wheel WHEEL  path to an existing downloaded file named
+                 oss_client-<version>-<python>-<abi>-<platform>.whl
