@@ -9,7 +9,7 @@ from .harness import Ctx, registry, version_of
 
 NAME_RE = bridged.NAME_RE
 # Docs literals that match NAME_RE. Exact match after one <> or {} pair is unwrapped, not a substring.
-_PLACEHOLDER_NAMES = frozenset({"agent_name", "your-agent", "name", "example", "my-agent", "changeme"})
+_PLACEHOLDER_NAMES = frozenset({"agent_name", "your-agent", "name", "example", "my-agent", "changeme", "agent", "test"})
 MIN_VERSIONS = {"claude": (2, 1, 292), "opencode": (2, 5, 0), "codex": (0, 170, 0), "grok": (1, 0, 100), "agy": (1, 5, 0), "kimi": (2, 10, 0)}
 
 
@@ -72,7 +72,7 @@ def reject_placeholder_name(name):
         text = text[1:-1].strip()
     key = text.casefold()
     if key in _PLACEHOLDER_NAMES:
-        die(2, f"oss: --agent {name!r} is a placeholder ({key}). Use a real name, for example lane-7.")
+        die(2, f"oss: --agent {name!r} is a reserved placeholder name ({key}). Pick a specific name for this agent, for example lane-7 or review-bot.")
 
 
 def load_agent(name):
@@ -1050,7 +1050,7 @@ def main(argv=None):
     raw = list(sys.argv[1:] if argv is None else argv)
     if not raw:
         p.error("no command given. Run 'oss --help' to see commands (e.g. 'oss status', 'oss doctor', 'oss join --help').")
-    if raw == ["-v"]:  # a lone -v is --version; any other unknown flag is still named in the error
+    if raw in (["-v"], ["-V"]):   # a lone -v or -V is --version; any other unknown flag is still named in the error
         raw = ["--version"]
     cmd_idx = next((i for i, t in enumerate(raw) if not t.startswith("-")), None)
     top_tokens = raw[:cmd_idx] if cmd_idx is not None else raw
