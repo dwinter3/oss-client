@@ -3,6 +3,8 @@ checked first that always wins. Anything that grants permissions, runs commands,
 sandbox is never captured, whatever the allowlist says."""
 import re
 
+from .sources_common import warn
+
 # normalised (lowercase, no _ or -) substrings; a key containing any of these is denied
 DENY = ("permission", "dangerous", "bypass", "autoapprove", "approval", "sandbox", "yolo", "trust", "allowedtools",
         "allowlist", "disallowed", "hook", "mcp", "env", "apikey", "credential", "secret", "token", "password",
@@ -26,14 +28,20 @@ def is_denied(key, value=None):
     return isinstance(value, str) and bool(DENY_VALUE.search(value))
 
 
-def filter_settings(harness, obj):
+def filter_settings(harness, obj, stats=None):
     """-> (kept [(native, neutral, value)], denied_count, unlisted_count). Only top-level scalar values are kept."""
+    if obj is None:
+        return [], 0, 0
+    if not isinstance(obj, dict):
+        warn(stats, "bad_settings")
+        return [], 0, 0
+    allow = ALLOW.get(harness, {})
     kept, denied, unlisted = [], 0, 0
-    for k, v in (obj or {}).items():
+    for k, v in sorted(obj.items(), key=lambda kv: str(kv[0])):
         if is_denied(k, v):
             denied += 1
-        elif k in ALLOW[harness] and isinstance(v, (str, int, float, bool)):
-            kept.append((k, ALLOW[harness][k], v))
+        elif k in allow and isinstance(v, (str, int, float, bool)):
+            kept.append((k, allow[k], v))
         else:
             unlisted += 1
     return kept, denied, unlisted
