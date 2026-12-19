@@ -78,7 +78,7 @@ class Grm11CliTests(unittest.TestCase):
             ("statuses", "status"),
             ("list", "status"),
             ("register", "join"),
-            ("uninstall", "leave"),
+            ("unistall", "uninstall"),
         )
         for bad, want in cases:
             with self.subTest(bad=bad, want=want):
