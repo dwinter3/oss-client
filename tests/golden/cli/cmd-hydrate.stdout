@@ -1,0 +1,24 @@
+usage: oss hydrate [-h] --harness {claude,codex} [--in INDIR]
+                   --workspace WORKSPACE [--agent AGENT] [--include-own]
+                   [--remove]
+
+options:
+  -h, --help            show this help message and exit
+  --harness {claude,codex}
+                        which harness's file to write: claude = CLAUDE.md,
+                        codex = AGENTS.md (same harnesses as capture)
+  --in INDIR            directory written by `oss capture` (default
+                        ~/.oss/context)
+  --workspace WORKSPACE
+                        existing directory holding the target CLAUDE.md /
+                        AGENTS.md; it is never created: a path that does not
+                        exist, or is a file, is an error (exit 2) and nothing
+                        is written
+  --agent AGENT         record the block in this agent's manifest so `oss
+                        leave` removes it
+  --include-own         also import records captured from this same harness
+  --remove              remove the block instead
+
+Exit codes: 0 written or unchanged; 2 if --in or --workspace is missing or not
+a directory (if both are wrong, both are named in one message, --in first); 1
+if --in holds no capture data. Nothing is written on any error.

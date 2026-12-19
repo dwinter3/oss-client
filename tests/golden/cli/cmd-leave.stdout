@@ -1,0 +1,21 @@
+usage: oss leave [-h] [--agent AGENT] [--all] [--yes] [--keep-binding]
+
+Undo `oss join` for one agent: the harness config edits join made are
+reverted, the daemon drop-in is removed and the daemon told to reload, the
+agent's hub binding is revoked, and ~/.oss/agents/NAME is deleted. When the
+last Claude agent leaves, the oss marketplace is also removed from Claude
+Code. The oss client itself stays installed, and your daemon is not stopped or
+restarted. `oss leave --all` does this for every agent joined on this machine
+(it asks first unless --yes, and exits 1 if any agent could not be removed).
+
+options:
+  -h, --help      show this help message and exit
+  --agent AGENT   the agent to remove, as named in `oss join` (`oss status`
+                  lists the agents joined on this machine)
+  --all           remove every agent joined on this machine (asks first unless
+                  --yes); exit 1 if any could not be removed
+  --yes           with --all: do not ask for confirmation
+  --keep-binding  keep the agent's hub binding and token file, so a later `oss
+                  join` of the same name reuses them; the harness config edits
+                  and the daemon drop-in are still undone and its settings
+                  file (agent.json) is removed

@@ -1,0 +1,19 @@
+usage: oss push [-h] --scope SCOPE [--tenant TENANT]
+                [--daemon-config DAEMON_CONFIG] [--key-file KEY_FILE]
+                [--agent-id AGENT_ID] [--in INDIR] [--from FROM_SCOPE]
+
+options:
+  -h, --help            show this help message and exit
+  --scope SCOPE         registry scope id (team_..., ent_... or grp_...)
+  --tenant TENANT       service tenant (default: tenant in the daemon config)
+  --daemon-config DAEMON_CONFIG
+                        the daemon's bridged.json (store_api, store_key_file,
+                        tenant)
+  --key-file KEY_FILE   file holding the credential (default: the daemon
+                        config's store_key_file or hub_key_file)
+  --agent-id AGENT_ID   agent id to present with a hub key (default:
+                        store_agent_id in the daemon config)
+  --in INDIR            directory written by `oss capture` (default
+                        ~/.oss/context)
+  --from FROM_SCOPE     which local capture scope to push into --scope
+                        (default: personal)

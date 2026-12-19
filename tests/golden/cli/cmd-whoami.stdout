@@ -1,0 +1,13 @@
+usage: oss whoami [-h] [--json]
+
+For each agent joined on this machine, print its name, harness, the hub agent
+id its binding carries, the tenant from the daemon config and the hub host.
+Read from local state; nothing is sent and no token is shown. Exits 0, also
+with no agents. With no agents joined, one line names the next command (`oss
+join --harness HARNESS --agent NAME`), the same line `oss status` prints.
+--json prints {version, agents} and nothing else.
+
+options:
+  -h, --help  show this help message and exit
+  --json      emit JSON: {version, agents: [{agent, harness, agent_id,
+              generation, tenant, hub, bound}]}

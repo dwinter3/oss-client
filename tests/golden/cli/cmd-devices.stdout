@@ -1,0 +1,16 @@
+usage: oss devices [-h] [--self] [--yes] [{list,retire}] [ID]
+
+Device management lives in the web console today: the hub accepts device list
+and revoke only from a signed-in console session, so this command cannot do it
+and exits 2 with the console pointer. `oss devices retire ID [--self]` is
+accepted so scripts get the same pointer. To drop just this machine use `oss
+uninstall`.
+
+positional arguments:
+  {list,retire}  list (default) or retire: revoke one device
+  ID             the device to retire
+
+options:
+  -h, --help     show this help message and exit
+  --self         allow retiring this machine's own device
+  --yes          do not ask for confirmation

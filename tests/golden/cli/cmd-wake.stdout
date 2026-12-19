@@ -1,0 +1,4 @@
+usage: oss wake [-h]
+
+options:
+  -h, --help  show this help message and exit

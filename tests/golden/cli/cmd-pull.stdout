@@ -1,0 +1,19 @@
+usage: oss pull [-h] --scope SCOPE [--tenant TENANT]
+                [--daemon-config DAEMON_CONFIG] [--key-file KEY_FILE]
+                [--agent-id AGENT_ID] --out OUT [--type TYPE] [--since SINCE]
+
+options:
+  -h, --help            show this help message and exit
+  --scope SCOPE         registry scope id (team_..., ent_... or grp_...)
+  --tenant TENANT       service tenant (default: tenant in the daemon config)
+  --daemon-config DAEMON_CONFIG
+                        the daemon's bridged.json (store_api, store_key_file,
+                        tenant)
+  --key-file KEY_FILE   file holding the credential (default: the daemon
+                        config's store_key_file or hub_key_file)
+  --agent-id AGENT_ID   agent id to present with a hub key (default:
+                        store_agent_id in the daemon config)
+  --out OUT             directory to write
+                        <scope>/<harness>/<type>/<yyyy>/<id>.json.enc into
+  --type TYPE           only this record type
+  --since SINCE         only records created at or after this ISO time
