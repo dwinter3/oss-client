@@ -72,10 +72,11 @@ class Env(unittest.TestCase):
         b.Api.policy = lambda self_: {}
         self.addCleanup(lambda: (setattr(b, "build_adapter", self._orig[0]), setattr(b.Api, "policy", self._orig[1])))
 
-    def _wait_for_listener_exit(self, timeout=2.0):
-        end = time.time() + timeout
-        while time.time() < end and not any(e == "socket-listener-dead" for e, _ in self.daemon_log):
-            time.sleep(0.01)
+    def _wait_for_listener_exit(self, timeout=5.0):
+        # TEST-FLAKE-02: wait for the accept loop itself, not for a log line. A loop still blocked in accept() when the next test opens
+        # its socket can accept that test's connections (see _Listener in oss/bridged.py).
+        self.srv.thread.join(timeout)
+        self.assertFalse(self.srv.thread.is_alive(), "the daemon's accept loop did not stop after the listener was closed")
 
     def run_cli(self, *argv):
         out, err = io.StringIO(), io.StringIO()

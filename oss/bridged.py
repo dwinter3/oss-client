@@ -2733,6 +2733,23 @@ def peer_op(daemon, req):
 SOCKET_BACKLOG = 64
 
 
+class _Listener(socket.socket):
+    """The daemon's listening socket. close() shuts it down first.
+
+    On Linux, close() alone does not wake a thread blocked in accept(). That thread keeps the old socket, and a retry
+    after a signal calls accept() again with the raw fd number, which by then can belong to the next listener the
+    process opens. It then answers that listener's clients with its own, stale daemon (TEST-FLAKE-02). shutdown()
+    makes accept() fail at once, so the loop ends before the fd number is freed. `thread` is the accept loop."""
+    thread = None
+
+    def close(self):
+        try:
+            self.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass   # already closed, or a platform that has nothing to shut down on a listener
+        super().close()
+
+
 def serve_socket(daemon, path):
     """Owner-only unix socket for local harness tools. One JSON request per connection:
     {"op": "reply", "id": <mailbox id>, "message": <text>} -> {"ok": true, "hub_seq": n, "state": ...}."""
@@ -2747,7 +2764,7 @@ def serve_socket(daemon, path):
             raise RuntimeError(f"another daemon is already serving {path}")
         except OSError:
             path.unlink()   # stale socket from a previous run
-    srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    srv = _Listener(socket.AF_UNIX, socket.SOCK_STREAM)
     old = os.umask(0o177)
     try:
         srv.bind(str(path))
@@ -2833,7 +2850,8 @@ def serve_socket(daemon, path):
                 log("socket-accept-error", error=type(e).__name__, retry_s=delay)
                 time.sleep(delay)
                 delay = min(delay * 2, 30.0)
-    threading.Thread(target=loop, daemon=True).start()
+    srv.thread = threading.Thread(target=loop, daemon=True)
+    srv.thread.start()
     return srv
 
 
