@@ -1,5 +1,5 @@
 """oss: join / leave / doctor / run / status / capture / hydrate / update. Deterministic: no model calls anywhere in this file."""
-import argparse, difflib, json, os, re, shutil, subprocess, sys, time, unicodedata, urllib.parse
+import argparse, difflib, json, os, re, shutil, subprocess, sys, textwrap, time, unicodedata, urllib.parse
 from pathlib import Path
 
 from . import __version__, bridged, files, paths
@@ -1247,6 +1247,8 @@ def main(argv=None):
     hy.add_argument("--workspace", required=True, help="existing directory holding the target CLAUDE.md / AGENTS.md; "
                     "it is never created: a path that does not exist, or is a file, is an error (exit 2) and nothing is written")
     hy.add_argument("--agent", type=_agent_name, help="record the block in this agent's manifest so `oss leave` removes it")
+    hy.epilog = ("Exit codes: 0 written or unchanged; 2 if --in or --workspace is missing or not a directory (if both are wrong, both are named in one message, "
+                 "--in first); 1 if --in holds no capture data. Nothing is written on any error.")
     hy.add_argument("--include-own", action="store_true", help="also import records captured from this same harness")
     hy.add_argument("--remove", action="store_true", help="remove the block instead")
     hy.set_defaults(fn=cmd_hydrate)
@@ -1308,7 +1310,12 @@ def main(argv=None):
         p.error(f"unknown option {tok!r}: it starts with {lead!r} (U+{ord(lead):04X} {unicodedata.name(lead, 'DASH')}), not a plain -. "
                 f"Did you mean {fixed.split('=')[0]}? Type two hyphens; autocorrect often turns -- into a long dash.")
     if not raw:
-        p.error("no command given (for example 'oss status', 'oss doctor' or 'oss join --harness claude --agent my-agent-name')")
+        def short(h):   # one line each: the first clause of the help
+            return textwrap.shorten(re.split(r"[;:(]| \u2014 |\. ", h, 1)[0].strip(), width=72, placeholder="...")
+        lines = [f"  {ch.metavar or ch.dest:<12} {short(ch.help)}" for ch in sub._choices_actions if ch.help]
+        err("oss: error: no command given (for example 'oss status', 'oss doctor' or 'oss join --harness claude --agent my-agent-name')\n\n"
+            "commands:\n" + "\n".join(lines) + "\n\nRun 'oss help' for topics, 'oss --help' for the full list, or 'oss <command> --help' for one command.")
+        return 2
     if raw in (["-v"], ["-V"]):   # a lone -v or -V is --version; any other unknown flag is still named in the error
         raw = ["--version"]
     cmd_idx = next((i for i, t in enumerate(raw) if not t.startswith("-")), None)
