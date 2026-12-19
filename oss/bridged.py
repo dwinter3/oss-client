@@ -1020,10 +1020,11 @@ class Api:
             with urllib.request.urlopen(req, timeout=self.timeout) as r:
                 return r.status, json.loads(r.read() or b"{}")
         except urllib.error.HTTPError as e:
-            try:
-                return e.code, json.loads(e.read() or b"{}")
-            except ValueError:
-                return e.code, {}
+            with e:                          # an error response holds the socket until it is closed
+                try:
+                    return e.code, json.loads(e.read() or b"{}")
+                except ValueError:
+                    return e.code, {}
 
     def get_message(self, msg_id):
         status, body = self._req("GET", "/v1/messages/" + urllib.parse.quote(msg_id, safe=""))
@@ -1370,6 +1371,7 @@ class OpenCode:
                 raw = r.read()
                 return r.status, (json.loads(raw) if raw else None)
         except urllib.error.HTTPError as e:
+            e.close()
             return e.code, None
 
     def available(self):
@@ -1790,6 +1792,10 @@ class Daemon:
         self.notifier = Notifier()
 
     # ---------------------------------------------------------------- hot reload (agents.d drop-ins)
+
+    def close(self):
+        """Release the reply ledger's connection. The caller owns, and closes, the ledger it passed in."""
+        self.replies.close()
 
     def reload(self):
         """Re-read bridged.json plus agents.d/*.json and apply the difference without a restart.

@@ -123,11 +123,17 @@ class DaemonBase(unittest.TestCase):
         self.sqs, self.api, self.ad = FakeSqs(), FakeApi(), FakeAdapter()
         self.ledger = b.Ledger(Path(self.tmp.name) / "l.db")
         self.d = b.Daemon(self.sqs, self.api, self.ledger, {"ag_codex": self.ad}, "acme", now=lambda: NOW)
+        self.addCleanup(self.ledger.close)
+        self.addCleanup(self.d.close)
 
     def restart(self, adapter=None):
         """A new process on the same ledger file."""
+        self.ledger.close()                  # the old process is gone: its connections go with it
+        self.d.close()
         self.ledger = b.Ledger(Path(self.tmp.name) / "l.db")
         self.d = b.Daemon(self.sqs, self.api, self.ledger, {"ag_codex": adapter or self.ad}, "acme", now=lambda: NOW)
+        self.addCleanup(self.ledger.close)
+        self.addCleanup(self.d.close)
 
     def deliver(self, mid):
         self.api.put(mid)
@@ -585,6 +591,7 @@ class ReplyTests(DaemonBase):
     def test_daemon_supplies_reply_context_from_its_ledger_and_harness_from_the_join_record(self):
         import tempfile, pathlib
         led = b.Ledger(pathlib.Path(tempfile.mkdtemp()) / "l.db")
+        self.addCleanup(led.close)
         led.add_peer({"id": "p1", "message": "[task: DOC-02] write docs\nmore"}, "lead", 1)
         self.assertEqual(led.peer_text("p1"), "[task: DOC-02] write docs\nmore")
         self.assertIsNone(led.peer_text("nope"))
@@ -705,6 +712,7 @@ class ReplyTests(DaemonBase):
         db.execute("INSERT INTO replies(in_reply_to,to_bot,message,digest,created) VALUES('m1','bot','hi','d',0)")
         db.commit(); db.close()
         led = b.Ledger(path)
+        self.addCleanup(led.close)
         self.assertEqual(led.pending_replies(), [{"seq": b.REPLY_SEQ_BASE + 1, "in_reply_to": "m1", "to_bot": "bot", "message": "hi"}])
 
     def test_hub_seq_is_random_and_survives_a_ledger_reset(self):
@@ -1062,7 +1070,7 @@ class AdapterTests(unittest.TestCase):
                 time.sleep(0.05)
         finally:
             p.kill()
-            p.wait()
+            p.communicate()   # reaps it and closes its pipes
         # a restarted channel resumes after the cursor: nothing is sent twice
         self.assertEqual(Path(str(inbox) + ".cursor").read_text(), f"{inbox.stat().st_ino}:{inbox.stat().st_size}")
         self.assertFalse(a.available(), "the lock died with the process")
@@ -1140,7 +1148,7 @@ class AdapterTests(unittest.TestCase):
             line = p.stdout.readline()
         finally:
             p.kill()
-            p.wait()
+            p.communicate()   # reaps it and closes its pipes
         self.assertEqual(line, "OSS message m0000130: [ab:m0000130 from lead] ⏎ line one ⏎ line two\n")
 
     def test_once_mode_prints_one_message_exits_and_leaves_the_rest(self):

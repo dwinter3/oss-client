@@ -36,6 +36,8 @@ class ReloadBase(unittest.TestCase):
         adapters = {a: FakeAdapter() for a in names}
         self.ledger = b.Ledger(self.root / "l.db")
         self.d = b.Daemon(None, self.api, self.ledger, adapters, "t", names=names)
+        self.addCleanup(self.ledger.close)
+        self.addCleanup(self.d.close)
         self.d.specs, self.d.dropins = dict(specs), set(dropins)
         self.d.reload_source = lambda: b.load_agents(self.cfg)
         b.build_adapter = self._fake_build   # no real adapters in tests

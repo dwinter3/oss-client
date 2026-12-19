@@ -57,7 +57,8 @@ def _post(base, path, body):
         with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT) as r:   # noqa: S310  scheme checked in registry_url
             status, raw = r.status, r.read(1 << 16)
     except urllib.error.HTTPError as e:
-        status, raw = e.code, e.read(1 << 16)
+        with e:
+            status, raw = e.code, e.read(1 << 16)
     except (urllib.error.URLError, OSError, ValueError) as e:
         raise Stop(1, f"oss: could not reach the registry at {urlparse(base).netloc} ({type(e).__name__}); nothing was written") from None
     try:

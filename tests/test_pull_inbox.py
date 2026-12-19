@@ -107,6 +107,8 @@ class DaemonPullTests(Base):
         self.chan = b.ClaudeChannel(self.inbox)
         self.d = b.Daemon(self.sqs, self.api, self.ledger, {"ag_lead": self.chan}, "acme", now=lambda: NOW,
                           names={"ag_lead": "bt-bridge-lead"})
+        self.addCleanup(self.ledger.close)
+        self.addCleanup(self.d.close)
         self.lock_fd = self.hold_lock()
 
     def hold_lock(self):
@@ -268,6 +270,7 @@ class InboxToolTests(Base):
         finally:
             p.stdin.close()
             p.wait(timeout=10)
+            p.stdout.close()
 
 
 class HookTests(Base):

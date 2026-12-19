@@ -7,6 +7,7 @@
 #   tools/test.sh -v                   extra arguments go to unittest discover
 #   tools/test.sh -p 'test_status*.py' a subset
 #
+# ResourceWarning is an error here (see the end of this file); CI's buildspec runs plain `unittest discover`.
 # Idempotent: creates .venv once, reinstalls only when pyproject.toml or the Python changed. Exit status is unittest's.
 # Never touches your HOME config: pip ignores user and global pip config, and nothing is written outside the repo's .venv
 # (pip's download cache aside).
@@ -40,4 +41,16 @@ if [ ! -x "$venv/bin/python" ] || [ "$(cat "$stamp" 2>/dev/null || true)" != "$t
     printf '%s %s\n' "$tag" "$sum" > "$stamp"
 fi
 
-exec "$venv/bin/python" -m unittest discover -s tests "$@"
+# MCP-CLOSE-01: ResourceWarning is promoted to an error, so a leaked file, socket, sqlite connection or HTTP error body fails
+# at the line that leaked it. Python reports a warning raised while an object is being collected as "Exception ignored" and
+# does not fail the test, so the output is also scanned: any ResourceWarning in it fails the run, even if unittest said OK.
+out=$(mktemp "${TMPDIR:-/tmp}/oss-test.XXXXXX")
+rcf=$(mktemp "${TMPDIR:-/tmp}/oss-test-rc.XXXXXX")
+trap 'rm -f "$out" "$rcf"' EXIT
+( "$venv/bin/python" -W error::ResourceWarning -m unittest discover -s tests "$@" 2>&1; echo $? > "$rcf" ) | tee "$out"
+rc=$(cat "$rcf")
+if grep -q 'ResourceWarning' "$out"; then
+    echo "tools/test.sh: ResourceWarning in the test output (a leaked file, socket or connection); see above" >&2
+    [ "$rc" -ne 0 ] || rc=1
+fi
+exit "$rc"
