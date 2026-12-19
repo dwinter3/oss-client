@@ -9,7 +9,7 @@ import base64, hashlib, json, re, urllib.error, urllib.parse, urllib.request
 from pathlib import Path
 
 from .. import files
-from . import capture, crypto, envelope
+from . import capture, crypto, envelope, localkey
 
 BATCH = 25            # objects per data key and per put-url / get-url call
 COMMIT_BATCH = 10
@@ -170,8 +170,15 @@ def _check_parts(env):
         raise ValueError("bad routing fields")
 
 
-def _push_batch(client, scope, tenant, batch, res):
+def _push_batch(client, scope, tenant, batch, res, held=None):
     dk = None
+    held = [] if held is None else held
+
+    def local_key():
+        if not held:
+            held.append(localkey.require())
+        return held[0]
+
     try:
         dk = client.datakey(scope, tenant)
         sealed = []   # (key, created_at, raw bytes)
@@ -179,6 +186,17 @@ def _push_batch(client, scope, tenant, batch, res):
             if env.get("alg") == "none":
                 rec = env.get("record")
                 if not isinstance(rec, dict) or rec.get("id") != env["id"]:
+                    res["skipped_invalid"] += 1
+                    continue
+                out = envelope.seal(rec, crypto.ALG, scope=scope, dk=dk)
+            elif env.get("alg") == crypto.LOCAL_ALG:
+                # a local at-rest object: open it with the local key, then seal it for the service (fail closed per object)
+                try:
+                    rec = envelope.open_envelope(env, local_key=local_key)
+                except envelope.EnvelopeError as e:
+                    res["failed"].append(f"{key.rsplit('/', 1)[-1]}: {e}")
+                    continue
+                if rec.get("id") != env["id"]:
                     res["skipped_invalid"] += 1
                     continue
                 out = envelope.seal(rec, crypto.ALG, scope=scope, dk=dk)
@@ -224,14 +242,24 @@ def _push_batch(client, scope, tenant, batch, res):
     finally:
         if dk:
             dk.wipe()
+        for k in held:
+            k.wipe()
 
 
 # --------------------------------------------------------------------------------------------- pull
 
-def pull(client, scope, outdir, tenant, type=None, since=None, say=lambda m: None):
+def pull(client, scope, outdir, tenant, type=None, since=None, say=lambda m: None, plaintext=False):
+    """Download, verify and decrypt a scope. Objects are written re-encrypted under the local at-rest key (local-aesgcm-v1)
+    unless plaintext=True (alg none). The local key is fetched before anything is downloaded."""
     if not SCOPE_RE.match(scope):
         raise ValueError("--scope must be a registry scope id (team_..., ent_... or grp_...)")
-    res = {"written": 0, "already_local": 0, "failed": [], "listed": 0}
+    lk = None
+    if not plaintext:
+        try:
+            lk = localkey.get_or_create()
+        except (localkey.LocalKeyError, OSError) as e:
+            raise ValueError(f"cannot get the local at-rest key (use --plaintext to write unencrypted objects): {e}") from None
+    res = {"written": 0, "already_local": 0, "failed": [], "listed": 0, "alg": "none" if plaintext else crypto.LOCAL_ALG}
     out = Path(outdir)
     out.mkdir(parents=True, mode=0o700, exist_ok=True)
     todo = []
@@ -255,7 +283,7 @@ def pull(client, scope, outdir, tenant, type=None, since=None, say=lambda m: Non
                 try:
                     if not u.get("ok"):
                         raise StoreError(u.get("status"), u.get("error"), "get-url")
-                    _pull_one(client, scope, tenant, row, out, dest, client.download(u["url"]), keys)
+                    _pull_one(client, scope, tenant, row, out, dest, client.download(u["url"]), keys, lk)
                     res["written"] += 1
                 except (StoreError, ValueError, envelope.EnvelopeError, crypto.CryptoError) as e:
                     res["failed"].append(f"{row['id'][:12]}: {e}")
@@ -263,6 +291,8 @@ def pull(client, scope, outdir, tenant, type=None, since=None, say=lambda m: Non
     finally:
         for k in keys.values():
             k.wipe()
+        if lk:
+            lk.wipe()
     return res
 
 
@@ -274,7 +304,7 @@ def _dest(out, scope, row):
     return out / envelope.object_key(probe)
 
 
-def _pull_one(client, scope, tenant, row, out, dest, raw, keys):
+def _pull_one(client, scope, tenant, row, out, dest, raw, keys, lk=None):
     if hashlib.sha256(raw).hexdigest() != row["sha256"]:
         raise ValueError("sha256 does not match the index")
     env = json.loads(raw)
@@ -294,7 +324,7 @@ def _pull_one(client, scope, tenant, row, out, dest, raw, keys):
     rec = envelope.open_envelope(env, key_for)
     if rec.get("id") != env["id"] or rec.get("type") != env["type"] or rec.get("harness") != env["harness"]:
         raise ValueError("decrypted record does not match its envelope")
-    local = envelope.seal(rec, "none", scope=scope)
+    local = envelope.seal(rec, crypto.LOCAL_ALG if lk else "none", scope=scope, lk=lk)
     if dest != out / envelope.object_key(local):
         raise ValueError("record routing differs from the object key")
     capture._private_dirs(out, dest.parent)
