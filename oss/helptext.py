@@ -24,7 +24,9 @@ DOCTOR_DESCRIPTION = ("The diagnostic checklist. `oss status` is the short list 
                       "command); 2 bad usage. --json prints {version, home, agents, checks: [{name, status, ok, detail}], ok}.")
 WHOAMI_HELP = "show the identity each joined agent runs as (agent name, hub agent id, tenant); never a token"
 WHOAMI_DESCRIPTION = ("For each agent joined on this machine, print its name, harness, the hub agent id its binding carries, the tenant from the "
-                      "daemon config and the hub host. Read from local state; nothing is sent and no token is shown. Exits 0, also with no agents.")
+                      "daemon config and the hub host. Read from local state; nothing is sent and no token is shown. Exits 0, also with no agents. "
+                      "With no agents joined, one line names the next command (`oss join --harness HARNESS --agent NAME`), the same line `oss status` prints. "
+                      "--json prints {version, agents} and nothing else.")
 WHO_HELP = "who is online (today only the web console can say; this prints where and exits 2)"
 WHO_DESCRIPTION = ("Presence lives in the web console today: the hub offers it only to a signed-in console session, so this command exits 2 with "
                    "the console pointer. `oss status` is the short list of agents joined on this machine; `oss doctor` is the checklist.")

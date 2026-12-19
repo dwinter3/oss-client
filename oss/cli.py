@@ -478,7 +478,8 @@ def doctor_checks(name):
             bridged.Api(cfg["api"], key, timeout=8).policy()
             out.append(("hub reachable", True, cfg["api"].split("//")[-1]))
         except Exception as e:  # noqa: BLE001
-            out.append(("hub reachable", False, f"{type(e).__name__}: {str(e)[:80]}"))
+            # The message can repeat a hub key or a credential. The type name is the whole detail.
+            out.append(("hub reachable", False, f"not reachable ({type(e).__name__})"))
     except Exception as e:  # noqa: BLE001
         out.append(("daemon config", False, f"{type(e).__name__}"))
     mod = registry()[ad["harness"]]
@@ -615,7 +616,6 @@ def _doctor_machine_checks(names):
 
 # --------------------------------------------------------------------------- status / run
 
-_NO_AGENTS_STATUS = "no agents joined on this machine; run `oss join --help` to add one"  # whoami; status uses the line below
 _STATUS_NONE = "No agents joined on this machine. Next: " + diag.JOIN_HINT
 _STATUS_DAEMON_DOWN = "The OSS daemon is not running. Start it, then run `oss doctor`."
 _STATUS_NO_AGENTS_HINT = "No agents joined on this machine. Run `oss join --harness <harness> --agent <name>` to add one."
@@ -1102,7 +1102,7 @@ def cmd_whoami(a):
         say(json.dumps({"version": __version__, "agents": rows}, indent=2))
         return 0
     if not rows:
-        say(_NO_AGENTS_STATUS)
+        say(_STATUS_NONE)
         return 0
     for r in rows:
         who = r["agent_id"] or "not bound on the hub (run `oss join` again)"
