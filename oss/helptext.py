@@ -1,6 +1,9 @@
 """Help topics. `oss help messaging` says where each messaging job lives TODAY. Only what exists is described: the MCP
 tools are checked against oss_mcp.py by tests/test_help_messaging.py, so this text cannot silently drift."""
 
+SUPPORT = ("Help and bug reports: https://github.com/dwinter3/oss-client/issues. Run `oss doctor --report` and paste its output;\n"
+           "home paths, tokens and URLs are redacted and no message text is included.")
+
 MESSAGING_EPILOG = ("Sending and reading messages: the oss command only sets things up. Messaging itself happens inside your\n"
                     "agent (MCP tools) or in the web console. Run `oss help messaging` for where each job lives.")
 

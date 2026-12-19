@@ -349,6 +349,9 @@ def _doctor_agent(name, human=True):
 
 
 def cmd_doctor(a):
+    if a.report:
+        from . import report
+        return report.run()
     if a.agent:
         reject_placeholder_name(a.agent)
         if a.json:
@@ -773,6 +776,7 @@ def main(argv=None):
     p.add_argument("--version", action="version", version=f"oss {__version__}")
     p.formatter_class = argparse.RawDescriptionHelpFormatter
     p.epilog = (p.epilog + "\n\n" if p.epilog else "") + helptopics.MESSAGING_EPILOG
+    p.epilog += "\n\n" + helptopics.SUPPORT
     sub = p.add_subparsers(dest="cmd", required=True)
     hp = sub.add_parser("help", help="help topics: `oss help messaging` says where send, reply, inbox, search and the rest live")
     hp.add_argument("topic", nargs="?", type=_help_topic_type(sub.choices),
@@ -797,9 +801,12 @@ def main(argv=None):
     l.add_argument("--agent", required=True, help="the agent name given to `oss join`; see `oss status` for the agents joined here")
     l.add_argument("--keep-binding", action="store_true", help="undo the config edits and drop-in but keep the agent's binding and token, so a later `oss join` reuses the same identity")
     l.set_defaults(fn=cmd_leave)
-    d = sub.add_parser("doctor", help="health checks, nonzero exit on any failure")
+    d = sub.add_parser("doctor", help="health checks, nonzero exit on any failure", epilog=helptopics.SUPPORT,
+                       formatter_class=argparse.RawDescriptionHelpFormatter)
     d.add_argument("--agent", help="check only this agent (default: every agent joined on this machine)")
     d.add_argument("--json", action="store_true", help="print the results as JSON instead of text")
+    d.add_argument("--report", action="store_true", help="print a redacted plain-text diagnostic for a bug report (version, OS, harnesses "
+                   "found, agent count, daemon reachable, last error); exit 0 if nothing failed, 1 if a check failed")
     d.set_defaults(fn=cmd_doctor)
     s = sub.add_parser("status", help="list agents joined on this machine (supports --json and --compact)")
     sg = s.add_mutually_exclusive_group()
