@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 
 from .. import files
-from . import etiquette
+from . import etiquette, inbox_spec
 
 NAME, WAKE, DEFAULT_SCOPE, SCOPES = "grok", "monitor", "project", ("project", "user")
 
@@ -15,7 +15,7 @@ def binary():
 
 
 def adapter_spec(ctx):
-    return {"adapter": "claude", "inbox": ctx.inbox, "reply": "tool"}   # "claude" is the inbox-file wake mechanism
+    return inbox_spec(ctx)   # "claude" is the inbox-file wake mechanism
 
 
 def config_path(ctx):

@@ -14,7 +14,7 @@ server declares "pull" in <inbox>.lock, runs no pump, and the daemon writes its 
 
 Newline-delimited JSON-RPC 2.0 on stdin/stdout. Standard library only.
 """
-import argparse, difflib, json, os, re, socket, stat, sys, tempfile, threading, time  # noqa: E401
+import argparse, difflib, hashlib, hmac, json, os, re, socket, stat, sys, tempfile, threading, time  # noqa: E401
 
 OUT = threading.Lock()
 CHANNEL_INBOX = os.environ.get("AB_CHANNEL_INBOX", "")
@@ -35,6 +35,86 @@ def write(obj):
 def _log(event, **kw):
     sys.stderr.write(json.dumps({"event": event, **kw}) + "\n")
     sys.stderr.flush()
+
+
+# ---------------------------------------------------------------- signed inbox records (SEC-INBOX-HMAC)
+# The daemon signs every record it appends (see ClaudeChannel in bridged.py; this file is a standalone script, so the few
+# lines below are the reader's copy and a test pins the two together). A reader that has the agent's key drops any record
+# whose mac does not verify; when the agent was joined with signing (AB_INBOX_SIGNED=1) a missing or unusable key stops the
+# read instead of falling back to "accept everything".
+INBOX_MAC_LABEL = "oss-inbox-v1"
+
+
+class InboxKeyError(Exception):
+    pass
+
+
+def inbox_canon(rec):
+    return json.dumps([INBOX_MAC_LABEL, rec.get("id"), rec.get("from"), rec.get("to"), rec.get("text"), rec.get("at"), rec.get("seq")],
+                      ensure_ascii=False, separators=(",", ":")).encode()
+
+
+def inbox_rec_ok(key, rec, expect_to=None):
+    mac = rec.get("mac")
+    if not isinstance(mac, str) or not re.fullmatch(r"[0-9a-f]{64}", mac):
+        return False
+    if not (all(isinstance(rec.get(k), str) for k in ("id", "from", "to", "text"))
+            and isinstance(rec.get("at"), (int, float)) and not isinstance(rec.get("at"), bool)
+            and isinstance(rec.get("seq"), int) and not isinstance(rec.get("seq"), bool)):
+        return False
+    if not hmac.compare_digest(mac, hmac.new(key, inbox_canon(rec), hashlib.sha256).hexdigest()):
+        return False
+    return not (expect_to and rec["to"] and rec["to"] != expect_to)
+
+
+class Verifier:
+    """What one reader needs to judge records of one inbox file. Verifier.load returns None when this agent has no key and
+    does not require one (a machine that never upgraded: records are accepted as before)."""
+
+    def __init__(self, key, legacy, role, expect_to):
+        self.key, self.legacy, self.role, self.expect_to = key, legacy, role, expect_to
+
+    @classmethod
+    def load(cls, inbox, role):
+        inbox = os.path.expanduser(inbox)
+        required = os.environ.get("AB_INBOX_SIGNED") == "1"
+        path = inbox + ".key"
+        try:
+            st = os.lstat(path)
+        except FileNotFoundError:
+            if required:
+                raise InboxKeyError("inbox key is missing; re-run `oss join --agent " + (os.environ.get("AB_AGENT") or "NAME") + "`") from None
+            return None
+        except OSError as e:
+            raise InboxKeyError(f"inbox key unreadable: {type(e).__name__}") from None
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o077:
+            raise InboxKeyError("inbox key is not an owner-only regular file; re-run `oss join`")
+        try:
+            with open(path) as fh:
+                d = json.load(fh)
+            key = bytes.fromhex(d["key"])
+            if d.get("v") != 1 or len(key) != 32:
+                raise ValueError("shape")
+        except (OSError, ValueError, KeyError, TypeError):
+            raise InboxKeyError("inbox key file is corrupt; re-run `oss join`") from None
+        legacy = d.get("legacy") if isinstance(d.get("legacy"), dict) else {}
+        return cls(key, legacy, role, os.environ.get("AB_AGENT") or None)
+
+    def reject_reason(self, rec, ino, end):
+        """None when the record may be delivered, else why not. Migration rule: a record with no mac is accepted only when it
+        lies wholly inside the part of the same file that existed when the key was created."""
+        if not isinstance(rec, dict):
+            return "malformed"
+        if "mac" in rec:
+            return None if inbox_rec_ok(self.key, rec, self.expect_to) else "bad-mac"
+        bound = self.legacy.get(self.role)
+        if isinstance(bound, list) and len(bound) == 2 and bound[0] == ino and end <= bound[1]:
+            return None
+        return "unsigned"
+
+
+def _reject(reason, offset):
+    _log("inbox-record-rejected", reason=reason, offset=offset)   # never the key, the text or the id (all attacker-chosen)
 
 
 def _read_cursor(cur_path):
@@ -129,6 +209,12 @@ def channel_pump(inbox, stop=None, poll=0.2, delay=0.0):
                     _log("channel-inbox-replaced")
                 ino, offset = st.st_ino, 0
             if st.st_size > offset:
+                try:
+                    ver = Verifier.load(inbox, "inbox")
+                except InboxKeyError as e:
+                    _log("inbox-key-unusable", error=str(e)[:120])   # nothing is consumed: the cursor stays until the key is back
+                    time.sleep(max(poll, 1.0))
+                    continue
                 with open(inbox, "rb") as fh:
                     fh.seek(offset)
                     data = fh.read(st.st_size - offset)
@@ -138,6 +224,11 @@ def channel_pump(inbox, stop=None, poll=0.2, delay=0.0):
                         rec = json.loads(line)
                     except ValueError:
                         rec = None
+                    if ver is not None and rec is not None:
+                        why = ver.reject_reason(rec, st.st_ino, offset + len(line) + 1)
+                        if why:
+                            _reject(why, offset)
+                            rec = None
                     mid = str(rec.get("id", "")) if isinstance(rec, dict) else ""
                     emitted = False
                     if mid and mid in seen:
@@ -279,8 +370,9 @@ def _sources(inbox, mode=None):
     return srcs
 
 
-def _unread(path):
-    """([(record or None, end offset)], inode) for every whole line after the cursor."""
+def _unread(path, ver=None):
+    """([(record or None, end offset)], inode) for every whole line after the cursor. A record `ver` rejects comes back as None,
+    so the cursor steps over it like any unreadable line."""
     ino, off = _read_cursor(path + ".cursor")
     try:
         st = os.stat(path)
@@ -299,6 +391,11 @@ def _unread(path):
             rec = json.loads(line)
         except ValueError:
             rec = None
+        if ver is not None and rec is not None:
+            why = ver.reject_reason(rec, st.st_ino, pos)
+            if why:
+                _reject(why, pos - len(line) - 1)
+                rec = None
         out.append((rec if isinstance(rec, dict) and rec.get("text") else None, pos))
     return out, st.st_ino
 
@@ -327,7 +424,8 @@ def pull_messages(inbox, mode=None, limit=PULL_LIMIT, mark=True, budget=None, pe
         lfd = os.open(path + ".cursor.lock", os.O_RDWR | os.O_CREAT, 0o600)
         try:
             fcntl.flock(lfd, fcntl.LOCK_EX)
-            items, ino = _unread(path)
+            ver = Verifier.load(inbox, "pull" if path == pull_path_of(inbox) else "inbox")   # InboxKeyError: nothing is read or marked
+            items, ino = _unread(path, ver)
             new_off, stopped = None, False
             for rec, end in items:
                 if stopped:
@@ -355,12 +453,17 @@ def find_message(inbox, msg_id):
     """Any message in this agent's inboxes by id, read or not."""
     want = _safe_id(msg_id)
     for path in (pull_path_of(inbox), os.path.expanduser(inbox)):
+        ver = Verifier.load(inbox, "pull" if path == pull_path_of(inbox) else "inbox")
         try:
             with open(path, "rb") as fh:
+                ino, pos = os.fstat(fh.fileno()).st_ino, 0
                 for line in fh:
+                    pos += len(line)
                     try:
                         rec = json.loads(line)
                     except ValueError:
+                        continue
+                    if ver is not None and isinstance(rec, dict) and ver.reject_reason(rec, ino, pos):
                         continue
                     if isinstance(rec, dict) and rec.get("text") and _safe_id(rec.get("id")) == want:
                         return render(rec)
@@ -556,6 +659,14 @@ def daemon_call(req, path=None):
 def inbox_tool(args):
     if not CHANNEL_INBOX:
         return True, "this server has no agent inbox"
+    try:
+        return _inbox_tool(args)
+    except InboxKeyError as e:
+        _log("inbox-key-unusable", error=str(e)[:120])
+        return True, f"the inbox cannot be verified ({e}); no message was read"
+
+
+def _inbox_tool(args):
     if "id" in args:
         if not isinstance(args["id"], str) or not _safe_id(args["id"]):
             return True, "id must be a message id"

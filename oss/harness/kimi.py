@@ -6,7 +6,7 @@ adapter (the "claude" kind is the inbox-file wake mechanism)."""
 import json
 
 from .. import files
-from . import etiquette
+from . import etiquette, inbox_spec
 
 NAME, WAKE, DEFAULT_SCOPE, SCOPES = "kimi", "monitor", "project", ("project", "user")
 
@@ -16,7 +16,7 @@ def binary():
 
 
 def adapter_spec(ctx):
-    return {"adapter": "claude", "inbox": ctx.inbox, "reply": "tool"}
+    return inbox_spec(ctx)
 
 
 def config_path(ctx):

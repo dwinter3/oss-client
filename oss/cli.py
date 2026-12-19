@@ -299,8 +299,11 @@ def cmd_join(a):
             b = bridged.bind_agent(cfg_path, name, str(token_file))
             bound_now = True
             say(f"  bound generation {b['generation']}")
+        if spec.get("inbox_signed"):
+            bridged.ensure_inbox_key(ctx.inbox)   # SEC-INBOX-HMAC: owner-only key beside the inbox; the daemon signs, readers verify
+            say("  inbox key: set (records are signed)")
         ad = {"name": name, "harness": a.harness, "scope": scope, "workspace": str(workspace), "session": a.session,
-              "adapter": spec, "channel": mod.WAKE in ("channel", "monitor"), "inbox": ctx.inbox, "socket": sock,
+              "adapter": spec, "channel": mod.WAKE in ("channel", "monitor"), "inbox": ctx.inbox, "inbox_signed": bool(spec.get("inbox_signed")), "socket": sock,
               "token_file": str(token_file), "daemon_config": str(cfg_path), "dropin": str(dropin),
               "user_home": str(ctx.user_home), "version": __version__, "joined": time.time()}
         files.atomic_write(adir / "agent.json", json.dumps(ad, indent=2) + "\n", 0o600)
