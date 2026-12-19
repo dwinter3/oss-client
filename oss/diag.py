@@ -27,7 +27,35 @@ def _daemon_cfg():
     return pp, cfg if isinstance(cfg, dict) else None, (None if pp.is_file() else "file not found")
 
 
+def source_checkout():
+    """The package directory when oss is running from a source checkout, else None. A checkout is a package that lives outside
+    $OSS_HOME/versions and ~/.local/share/oss and is either inside a git work tree or a pip editable install. A package
+    installed some other way (system pip, a wheel in site-packages) is not one: it still gets the managed-install warnings."""
+    pkg = Path(__file__).resolve().parent
+    for managed in (paths.home() / "versions", Path(os.path.expanduser("~")) / ".local" / "share" / "oss"):
+        try:
+            pkg.relative_to(Path(os.path.realpath(managed)))
+            return None
+        except ValueError:
+            pass
+    if any((d / ".git").exists() for d in (pkg.parent, *pkg.parent.parents)):
+        return pkg
+    try:
+        from importlib import metadata
+        for dist in ("oss-client", "oss_client"):
+            try:
+                du = json.loads(metadata.distribution(dist).read_text("direct_url.json") or "{}")
+            except metadata.PackageNotFoundError:
+                continue
+            if (du.get("dir_info") or {}).get("editable"):
+                return pkg
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
 def install_checks(has_agents, version, redact):
+    src = source_checkout()
     out = [("install version", True, f"oss {version}")]
     home = paths.home()
     out.append(("oss home", True if home.is_dir() else "warn", f"{redact(home)} ({'exists' if home.is_dir() else 'not created yet'})"))
@@ -40,7 +68,10 @@ def install_checks(has_agents, version, redact):
     elif (share / "bin" / "oss").exists():
         out.append(("managed venv", True, redact(share)))
     else:
-        out.append(("managed venv", "warn", "none found (running from a source checkout or a manual install); `oss self-install --wheel WHEEL` creates one"))
+        if src:
+            out.append(("managed venv", True, f"source checkout at {redact(src.parent)}; managed venv not used"))
+        else:
+            out.append(("managed venv", "warn", "none found (a manual install?); `oss self-install --wheel WHEEL` creates one"))
     shim = paths.shim_path()
     if shim.exists() and os.access(shim, os.X_OK):
         out.append(("shim", True, redact(shim)))
@@ -51,6 +82,8 @@ def install_checks(has_agents, version, redact):
     on_path = bindir in os.environ.get("PATH", "").split(os.pathsep)
     if exe or on_path:
         out.append(("PATH", True, f"`oss` resolves to {redact(exe)}" if exe else f"{redact(bindir)} is on PATH"))
+    elif src:
+        out.append(("PATH", True, f"source checkout at {redact(src.parent)}; run it as `python3 -m oss.cli`, no PATH entry needed"))
     else:
         out.append(("PATH", "warn", f"`oss` is not on PATH; add {redact(bindir)} (export PATH=\"{redact(bindir)}:$PATH\")"))
     return out
