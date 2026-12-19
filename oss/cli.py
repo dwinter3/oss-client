@@ -156,8 +156,9 @@ def cmd_join(a):
         if not r.get("ok") or name not in r.get("agents", {}):
             raise RuntimeError(f"daemon reload failed: {r.get('error', 'agent not loaded')}")
         say(f"  registered {name} ({r['agents'][name]}); added={r['added']} changed={r['changed']}")
-        ledger = bridged.Ledger(Path(os.path.expanduser(cfg.get("ledger", "~/.grok-bridge/bridged.db"))))
-        if token_file.exists() and ledger.binding_of(name):
+        with bridged.Ledger(Path(os.path.expanduser(cfg.get("ledger", "~/.grok-bridge/bridged.db")))) as ledger:
+            already_bound = token_file.exists() and ledger.binding_of(name)
+        if already_bound:
             say("  binding: already bound; kept")
         else:
             b = bridged.bind_agent(cfg_path, name, str(token_file))
@@ -231,7 +232,8 @@ def _teardown(name, cfg_path, cfg, keep_binding, quiet=False, drop_dropin=True):
             err("oss: daemon not reachable; it will drop the agent on its next reload or restart")
     if not keep_binding:
         try:
-            bridged.Ledger(Path(os.path.expanduser(cfg.get("ledger", "~/.grok-bridge/bridged.db")))).unbind(name)
+            with bridged.Ledger(Path(os.path.expanduser(cfg.get("ledger", "~/.grok-bridge/bridged.db")))) as led:
+                led.unbind(name)
         except Exception:  # noqa: BLE001
             pass
         import shutil
@@ -297,8 +299,8 @@ def doctor_checks(name):
     out.append(("token file", Path(tok).is_file() and _mode_ok(tok) and not _in_git_tree(tok), f"{tok} (mode 600, outside git)"))
     try:
         cfg = json.loads(Path(ad["daemon_config"]).read_text())
-        led = bridged.Ledger(Path(os.path.expanduser(cfg.get("ledger", "~/.grok-bridge/bridged.db"))))
-        b = led.binding_of(name)
+        with bridged.Ledger(Path(os.path.expanduser(cfg.get("ledger", "~/.grok-bridge/bridged.db")))) as led:
+            b = led.binding_of(name)
         out.append(("binding", bool(b), f"generation {b['generation']}" if b else "no active binding: oss join again"))
         try:
             key = Path(os.path.expanduser(cfg["hub_key_file"])).read_text().strip()
