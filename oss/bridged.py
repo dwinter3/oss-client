@@ -19,7 +19,7 @@ hub never rejects them.
 
 Standard library only. Credentials come from an AWS shared-credentials profile and are never logged.
 """
-import configparser, datetime, errno, shutil, stat, socket, threading, hashlib, hmac, json, os, re, sqlite3, subprocess, sys, time, urllib.error, urllib.parse, urllib.request  # noqa: E401
+import configparser, datetime, errno, shutil, socket, threading, hashlib, hmac, json, os, re, sqlite3, subprocess, sys, time, urllib.error, urllib.parse, urllib.request  # noqa: E401
 from collections import OrderedDict
 from pathlib import Path
 
@@ -1467,92 +1467,24 @@ def _cursor_of(path):
         return 0, 0
 
 
-INBOX_MAC_LABEL = "oss-inbox-v1"
-
-
-class InboxKeyError(Exception):
-    """The agent's inbox key is missing (when it must exist), unreadable, or not owner-only."""
-
-
-def inbox_key_path(inbox):
-    return str(Path(os.path.expanduser(str(inbox)))) + ".key"
-
-
-def inbox_canon(rec):
-    """Canonical bytes the MAC covers: a fixed-order JSON array, so no field can slide into another."""
-    return json.dumps([INBOX_MAC_LABEL, rec.get("id"), rec.get("from"), rec.get("to"), rec.get("text"), rec.get("at"), rec.get("seq")],
-                      ensure_ascii=False, separators=(",", ":")).encode()
-
-
-def inbox_mac(key, rec):
-    return hmac.new(key, inbox_canon(rec), hashlib.sha256).hexdigest()
-
-
-def inbox_rec_ok(key, rec, expect_to=None):
-    """True when rec carries a valid mac over its own fields (constant-time compare)."""
-    mac = rec.get("mac")
-    if not isinstance(mac, str) or not re.fullmatch(r"[0-9a-f]{64}", mac):
-        return False
-    if not (all(isinstance(rec.get(k), str) for k in ("id", "from", "to", "text"))
-            and isinstance(rec.get("at"), (int, float)) and not isinstance(rec.get("at"), bool)
-            and isinstance(rec.get("seq"), int) and not isinstance(rec.get("seq"), bool)):
-        return False
-    if not hmac.compare_digest(mac, inbox_mac(key, rec)):
-        return False
-    return not (expect_to and rec["to"] and rec["to"] != expect_to)
-
-
-def read_inbox_key(path):
-    """{"key": bytes, "legacy": {...}} or None when there is no key file. A key that exists but is not a regular owner-only
-    file of this user, or does not parse, raises InboxKeyError: never treated as absent."""
+# The signer lives in inbox_sig.py. These names stay here: tests and agent-bridge call bridged.inbox_mac and the rest.
+# A package import (`from oss import bridged`) and a path import (`import bridged` with oss/ on sys.path) both bind them.
+try:
+    from . import inbox_sig as _sig
+except ImportError:
     try:
-        st = os.lstat(path)
-    except FileNotFoundError:
-        return None
-    except OSError as e:
-        raise InboxKeyError(f"inbox key unreadable: {type(e).__name__}") from None
-    if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o077:
-        raise InboxKeyError("inbox key is not an owner-only regular file")
-    try:
-        with open(path) as fh:
-            d = json.load(fh)
-        key = bytes.fromhex(d["key"])
-        if d.get("v") != 1 or len(key) != 32:
-            raise ValueError("shape")
-        return {"key": key, "legacy": d.get("legacy") if isinstance(d.get("legacy"), dict) else {}}
-    except (OSError, ValueError, KeyError, TypeError):
-        raise InboxKeyError("inbox key file is corrupt") from None
+        import inbox_sig as _sig
+    except ImportError:
+        import oss.inbox_sig as _sig
 
-
-def ensure_inbox_key(inbox, pull_inbox=None):
-    """Create the agent's inbox key if it does not exist (owner-only, O_EXCL) and return it. The first creation records the
-    inbox files that already exist, so records written before signing existed stay readable (migration rule, see
-    verify_ok in oss_mcp.py): only bytes up to that size, in that same file, count as legacy."""
-    path = inbox_key_path(inbox)
-    have = read_inbox_key(path)
-    if have:
-        return have
-    import secrets
-    legacy = {}
-    for role, p in (("inbox", inbox), ("pull", pull_inbox or pull_path_of(inbox))):
-        try:
-            st = os.stat(os.path.expanduser(str(p)))
-            legacy[role] = [st.st_ino, st.st_size]
-        except OSError:
-            pass
-    key = secrets.token_bytes(32)
-    body = json.dumps({"v": 1, "key": key.hex(), "created": time.time(), "legacy": legacy}).encode()
-    Path(path).parent.mkdir(parents=True, mode=0o700, exist_ok=True)
-    try:
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-    except FileExistsError:
-        return read_inbox_key(path)   # another writer won the race
-    try:
-        os.write(fd, body)
-        os.fsync(fd)
-    finally:
-        os.close(fd)
-    return {"key": key, "legacy": legacy}
+INBOX_MAC_LABEL = _sig.INBOX_MAC_LABEL
+InboxKeyError = _sig.InboxKeyError
+inbox_key_path = _sig.inbox_key_path
+inbox_canon = _sig.inbox_canon
+inbox_mac = _sig.inbox_mac
+inbox_rec_ok = _sig.inbox_rec_ok
+read_inbox_key = _sig.read_inbox_key
+ensure_inbox_key = _sig.ensure_inbox_key
 
 
 _LAST_SEQ = [0]
@@ -1722,13 +1654,9 @@ class ClaudeChannel:
             if not (isinstance(rec, dict) and rec.get("id")):
                 continue
             if k is not None:
-                legacy = k["legacy"].get(role)
-                if "mac" in rec:
-                    ok = inbox_rec_ok(k["key"], rec, self.agent or None)
-                else:
-                    ok = bool(legacy) and legacy[0] == ino and off <= legacy[1]
-                if not ok:
-                    log("inbox-record-rejected", reason="bad-mac" if "mac" in rec else "unsigned", offset=off, file=Path(path).name)
+                why = _sig.reject_reason(k["key"], k["legacy"], role, self.agent or None, rec, ino, off)
+                if why:
+                    log("inbox-record-rejected", reason=why, offset=off, file=Path(path).name)
                     continue
             yield str(rec["id"]), off
 
