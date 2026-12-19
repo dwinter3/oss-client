@@ -4,7 +4,9 @@ usage: oss push [-h] --scope SCOPE [--tenant TENANT]
 
 options:
   -h, --help            show this help message and exit
-  --scope SCOPE         registry scope id (team_..., ent_... or grp_...)
+  --scope SCOPE         registry scope id (team_..., ent_... or grp_...;
+                        created and administered via the registry API or web
+                        console)
   --tenant TENANT       service tenant (default: tenant in the daemon config)
   --daemon-config DAEMON_CONFIG
                         the daemon's bridged.json (store_api, store_key_file,

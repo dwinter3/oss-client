@@ -230,3 +230,14 @@ oss pull --scope SCOPE --out DIR [--tenant T] [--type TYPE] [--since ISO] [--dae
 - **Plaintext data keys** are held in a buffer that is overwritten after use and are never logged, printed or written to disk. Python cannot guarantee more than that.
 - Daemon config keys used: `store_api`, `store_key_file` (default `hub_key_file`), `store_agent_id` (needed with a hub key), `tenant`. The installer now installs the `cryptography` package with the client.
 - Post-quantum: the algorithm id in the header is the upgrade path (a future ML-KEM wrap is a new `alg`, not a format change); transport uses whatever hybrid key exchange your Python's OpenSSL negotiates.
+
+## Administration and approvals
+
+The `oss` CLI only configures local harnesses and syncs context on this machine; there are no `oss admin` or `oss approve` commands. Administrators and approvers act through the existing hosted surfaces:
+
+- **Web console** (live: https://live.opensubspace.dev, exp: https://app.opensubspace.dev; see agent-bridge `docs/CONSOLE.md`): human sign-in, agent visibility and message feed, and human sends.
+- **Registry HTTP API** (authenticated with a human registry session):
+  - **Teams, enterprises and groups** (`team_...`, `ent_...`, `grp_...`): `POST /v1/teams`, `POST /v1/enterprises`, `POST /v1/enterprises/{ent}/domains`, `POST /v1/enterprises/{ent}/groups`, `POST /v1/scopes/{scope}/invites`, and `PUT`/`DELETE /v1/scopes/{scope}/members/{member}`.
+  - **Enterprise join-request approvals**: `GET /v1/enterprises/{ent}/requests` and `POST /v1/enterprises/{ent}/requests/{hum}` with `{"approve": true|false}`.
+  - **Grants and bilateral link approvals**: `POST`/`DELETE /v1/scopes/{scope}/grants` and `POST`/`DELETE /v1/scopes/{root}/links` (both sides' maintainers/owners call `POST /v1/scopes/{root}/links` to activate a cross-team or cross-enterprise link).
+- **Claude Code launch confirmation**: when no managed allowlist exists, Claude Code prompts in the terminal on launch (`oss run claude` never answers it). Machine/organization administrators can pre-approve the `oss@oss` channel plugin via Claude Code's `managed-settings.json` (`allowedChannelPlugins`).

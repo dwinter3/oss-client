@@ -18,6 +18,9 @@ class Env(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
+        # `oss run` chdirs into the agent workspace in-process (cli.py), which lives under self.tmp. Cleanups run LIFO, so
+        # this one runs before tmp.cleanup: the process never sits in a deleted directory when the next test starts.
+        self.addCleanup(os.chdir, os.getcwd())
         r = Path(self.tmp.name)
         self.root, self.uhome, self.ossh, self.bin = r, r / "uhome", r / "oss", r / "fakebin"
         for d in (self.uhome, self.ossh / "bin", self.bin):

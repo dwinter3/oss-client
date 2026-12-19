@@ -756,7 +756,9 @@ def cmd_run(a):
         argv = claude.launch_argv(ctx_from(ad), claude.managed_allowlisted()) + list(a.rest)
         if "--dangerously-load-development-channels" in argv:
             err("oss: no managed allowlist on this machine, so Claude Code will show its development-channel "
-                "confirmation dialog once. oss does not answer it; read it and confirm yourself.")
+                "confirmation dialog once. oss does not answer it; read it and confirm yourself "
+                "(a machine admin can pre-approve the oss channel plugin in Claude Code managed-settings.json, "
+                "allowedChannelPlugins).")
         os.chdir(ad["workspace"])
     else:
         raise SystemExit(f"oss run supports claude only in this build; start {a.harness} yourself (config is written)")
@@ -1181,13 +1183,53 @@ class _JoinParser(argparse.ArgumentParser):
         super().error(message)
 
 
+_ADMIN_POINTER = (
+    "there is no `oss admin` command. Teams, enterprises (ent_...) and groups are registry scopes "
+    "(team_..., ent_..., grp_...), managed through the registry HTTP API "
+    "(/v1/enterprises, /v1/scopes/{scope}/...) or the web console "
+    "(live: https://live.opensubspace.dev, exp: https://app.opensubspace.dev)"
+)
+_APPROVE_POINTER = (
+    "there is no `oss approve` command. Approve an enterprise join request with "
+    "POST /v1/enterprises/{ent}/requests/{hum}, and a bilateral link with "
+    "POST /v1/scopes/{root}/links (both sides call it). "
+    "Claude Code's launch dialog is confirmed in the terminal; a machine admin can pre-approve "
+    "the oss channel plugin in Claude Code managed-settings.json (allowedChannelPlugins)"
+)
+
+
+def _agent_command_hint(raw, cmd_idx):
+    """`oss agent ...` is not a command. Point at `oss join --agent`, and name the token they typed."""
+    tokens = [t for t in raw[cmd_idx + 1:] if t != "--" and not t.startswith("-")]
+    if tokens and tokens[0] in ("add", "new", "create"):
+        tokens = tokens[1:]
+    name = tokens[0] if tokens else None
+    base = ("unknown command 'agent'. Did you mean 'join'? Wiring an agent is "
+            "`oss join --harness HARNESS --agent NAME`, "
+            f"for example `{JOIN_EXAMPLE}`")
+    if not name:
+        return base + ". Run 'oss join --help' for options."
+    tail = f" The name is the --agent value: `oss join --agent {name}`."
+    if not NAME_RE.match(name):
+        tail += " That token is not an agent name: 2-48 chars of a-z 0-9 _ -, starting with a letter or digit."
+    return base + "." + tail + " Run 'oss join --help' for options."
+
+
 def main(argv=None):
     p = _TopParser(prog="oss", description=helptopics.ABOUT + " This command installs and checks the client; the client is free to install.")
     p.add_argument("--version", action="version", version=f"oss {__version__}")
     p.formatter_class = argparse.RawDescriptionHelpFormatter
     p.epilog = ((p.epilog + "\n\n" if p.epilog else "") + helptopics.MESSAGING_EPILOG + "\n\n" + helptopics.COMMON_OPTIONS + "\n\n"
                 + "Exit codes: 0 success; 1 ran but failed, did nothing, or the environment is not ready; "
-                + "2 bad usage or validation. No separate exit 3.")
+                + "2 bad usage or validation. No separate exit 3.\n\n"
+                + "Administration and approvals: there is no `oss admin` or `oss approve` command.\n"
+                + "Teams, enterprises (ent_...) and groups are registry scopes (team_..., ent_..., grp_...),\n"
+                + "managed through the registry HTTP API (/v1/enterprises, /v1/scopes/{scope}/...)\n"
+                + "or the web console (live: https://live.opensubspace.dev, exp: https://app.opensubspace.dev).\n"
+                + "Approve an enterprise join request with POST /v1/enterprises/{ent}/requests/{hum},\n"
+                + "and a bilateral link with POST /v1/scopes/{root}/links (both sides call it).\n"
+                + "Claude Code's launch dialog is confirmed in the terminal; a machine admin can pre-approve\n"
+                + "the oss channel plugin in Claude Code managed-settings.json (allowedChannelPlugins).")
     sub = p.add_subparsers(dest="cmd", required=True, metavar="COMMAND", parser_class=argparse.ArgumentParser)
     hp = sub.add_parser("help", help="help topics: `oss help messaging` says where send, reply, inbox, search and the rest live")
     hp.add_argument("topic", nargs="?", type=_help_topic_type(sub.choices),
@@ -1239,7 +1281,11 @@ def main(argv=None):
                     help="print one compact line per agent (name, harness, state, last_seen)")
     s.set_defaults(fn=cmd_status)
     run_harnesses = ["claude", "opencode", "agy", "codex", "grok", "kimi"]
-    r = sub.add_parser("run", help="launch a harness with the right flags", usage="oss run --harness HARNESS --agent NAME [--print] [-- harness args]\n"
+    r = sub.add_parser("run", help="launch a harness with the right flags",
+                       description="Launch a joined harness. With no Claude Code managed allowlist, confirm its "
+                                   "channel dialog in the terminal; oss never answers it. A machine admin can "
+                                   "pre-approve the oss plugin in managed-settings.json (allowedChannelPlugins).",
+                       usage="oss run --harness HARNESS --agent NAME [--print] [-- harness args]\n"
                        "       oss run HARNESS --agent NAME [--print] [-- harness args]   (the positional form still works)")
     r.add_argument("--harness", dest="harness_opt", action=_SingleValueAction, choices=run_harnesses, type=_harness_type(run_harnesses),
                    metavar="{" + ",".join(run_harnesses) + "}",
@@ -1279,7 +1325,8 @@ def main(argv=None):
     for name, helptext in (("push", "encrypt local captured objects on this machine and upload them to the network store"),
                            ("pull", "download, verify and decrypt a scope from the network store into a capture-style tree")):
         sp = sub.add_parser(name, help=helptext)
-        sp.add_argument("--scope", required=True, help="registry scope id (team_..., ent_... or grp_...)")
+        sp.add_argument("--scope", required=True,
+                        help="registry scope id (team_..., ent_... or grp_...; created and administered via the registry API or web console)")
         sp.add_argument("--tenant", help="service tenant (default: tenant in the daemon config)")
         sp.add_argument("--daemon-config", help="the daemon's bridged.json (store_api, store_key_file, tenant)")
         sp.add_argument("--api", help=argparse.SUPPRESS)
@@ -1351,7 +1398,14 @@ def main(argv=None):
             p.error(_flag_error_msg(p, top_bad, sub_choices=sub.choices, raw=raw))
         if cmd_idx is not None and raw[cmd_idx] not in sub.choices:
             bad_cmd = raw[cmd_idx]
-            cand = "join" if bad_cmd.strip().lower() in _JOIN_WORDS else _suggest_command(bad_cmd, sub.choices)
+            key = bad_cmd.strip().lower()
+            if key == "admin":
+                p.error(_ADMIN_POINTER)
+            if key == "approve":
+                p.error(_APPROVE_POINTER)
+            if key == "agent":
+                p.error(_agent_command_hint(raw, cmd_idx))
+            cand = "join" if key in _JOIN_WORDS else _suggest_command(bad_cmd, sub.choices)
             if cand == "join":
                 p.error(f"unknown command {bad_cmd!r}. Did you mean 'join'? Wiring an agent is `oss join --harness HARNESS --agent NAME`, "
                         f"for example `{JOIN_EXAMPLE}`. Run 'oss join --help' for options.")
