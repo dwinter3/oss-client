@@ -28,7 +28,8 @@ def object_key(env, tenant=None):
 
 
 def seal(record, alg="none", scope="personal", dk=None, lk=None, **_opts):
-    """alg none: the local, plaintext form `oss capture` writes (never uploaded). aes256gcm+kms: needs a crypto.DataKey
+    """alg none: the local plaintext form (`oss capture --plaintext`; never uploaded). local-aesgcm-v1: the local at-rest form,
+    needs a localkey.LocalKey. aes256gcm+kms: needs a crypto.DataKey
     (`oss push` obtains one from the service); the routing fields stay clear and are bound as AAD."""
     if alg == "none":
         return {"v": SCHEMA_VERSION, "alg": "none", **routing(record, scope), "record": record}
@@ -38,8 +39,8 @@ def seal(record, alg="none", scope="personal", dk=None, lk=None, **_opts):
         return crypto.encrypt_local(record, {"v": SCHEMA_VERSION, **routing(record, scope)}, lk)
     if alg == crypto.ALG:
         if dk is None:
-            raise NotImplementedError("aes256gcm+kms needs a data key from the service: capture writes local alg-none "
-                                      "objects, and `oss push` encrypts them as it uploads")
+            raise NotImplementedError("aes256gcm+kms needs a data key from the service: capture writes local objects "
+                                      "(local-aesgcm-v1, or alg none with --plaintext), and `oss push` encrypts them as it uploads")
         return crypto.encrypt_record(record, {"v": SCHEMA_VERSION, **routing(record, scope)}, dk)
     raise EnvelopeError(f"unknown envelope alg {alg!r}")
 
@@ -49,7 +50,7 @@ class LocalKeyProblem(EnvelopeError):
 
 
 def open_envelope(env, key_for=None, local_key=None):
-    """Return the record. alg none needs nothing; aes256gcm+kms needs key_for(env) -> crypto.DataKey."""
+    """Return the record. alg none needs nothing; local-aesgcm-v1 needs local_key(kid) -> LocalKey (default: the machine's key); aes256gcm+kms needs key_for(env) -> crypto.DataKey."""
     if not isinstance(env, dict) or env.get("v") != SCHEMA_VERSION:
         raise EnvelopeError("unsupported envelope version")
     if env.get("alg") == "none":
@@ -66,7 +67,7 @@ def open_envelope(env, key_for=None, local_key=None):
             raise EnvelopeError(str(e)) from e
     if env.get("alg") == crypto.LOCAL_ALG:
         try:
-            lk = local_key() if local_key else localkey.require()
+            lk = local_key(env.get("kid")) if local_key else localkey.require(env.get("kid"))
             try:
                 return crypto.decrypt_local(env, lk)
             finally:

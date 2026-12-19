@@ -83,6 +83,8 @@ class Keychain(T):
         self.addCleanup(os.environ.__setitem__, "OSS_LOCAL_KEY_BACKEND", "file")
         self.store = {}
         self.calls = []
+        self.fail_find = 0
+        self.add_fails = False
         p = mock.patch.object(localkey, "_security", side_effect=self.fake)
         p.start()
         self.addCleanup(p.stop)
@@ -91,13 +93,18 @@ class Keychain(T):
         self.addCleanup(q.stop)
 
     def fake(self, args, stdin=None):
-        self.calls.append(list(args))
-        acct = args[args.index("-a") + 1]
-        if args[0] == "add-generic-password":
-            self.store[(args[args.index("-s") + 1], acct)] = args[args.index("-w") + 1]
+        import shlex
+        self.calls.append((list(args), stdin))
+        if self.fail_find and args[0] == "find-generic-password":
+            return self.fail_find, ""
+        if args == ["-i"]:
+            a = shlex.split(stdin)
+            if self.add_fails:
+                return 0, ""                       # interactive mode can "succeed" without storing anything
+            self.store[(a[a.index("-s") + 1], a[a.index("-a") + 1])] = a[a.index("-w") + 1]
             return 0, ""
         if args[0] == "find-generic-password":
-            v = self.store.get((args[args.index("-s") + 1], acct))
+            v = self.store.get((args[args.index("-s") + 1], args[args.index("-a") + 1]))
             return (0, v + "\n") if v else (44, "")
         return 1, ""
 
@@ -110,11 +117,50 @@ class Keychain(T):
         self.assertEqual(again.kid, k.kid)
         again.wipe()
 
-    def test_keychain_failure_falls_back_to_the_private_file(self):
-        with mock.patch.object(localkey, "_security", return_value=(51, "")):
-            k = localkey.get_or_create()
-            k.wipe()
+    def test_a_failed_keychain_write_falls_back_to_the_private_file(self):
+        self.add_fails = True
+        localkey.get_or_create().wipe()
         self.assertEqual(stat.S_IMODE(localkey.key_file().stat().st_mode), 0o600)
+
+    def test_the_key_is_never_on_argv_and_never_overwrites(self):
+        localkey.get_or_create().wipe()
+        (value,) = self.store.values()
+        for args, stdin in self.calls:
+            self.assertNotIn(value, " ".join(args))
+            self.assertNotIn("-U", args)
+            self.assertNotIn("-U", (stdin or "").split())
+        self.assertTrue(any(args == ["-i"] and value in stdin for args, stdin in self.calls))
+
+    def test_an_unreadable_keychain_is_not_absent_and_never_leads_to_a_second_key(self):
+        k = localkey.get_or_create()
+        before = (k.kid, dict(self.store))
+        k.wipe()
+        self.fail_find = 36                         # e.g. locked / denied: anything but "not found"
+        for fn in (localkey.get_or_create, localkey.load, localkey.require):
+            with self.assertRaisesRegex(localkey.LocalKeyError, "Keychain could not be read"):
+                fn()
+        self.assertEqual((before[0], before[1]), (before[0], self.store))     # nothing overwritten
+        self.assertFalse(localkey.key_file().exists())                         # and no file key minted
+
+    def test_both_backends_hold_keys_and_the_object_kid_picks_the_right_one(self):
+        kc = localkey.get_or_create()
+        kc_kid = kc.kid
+        kc.wipe()
+        file_kid = "lk-fileone"
+        localkey.key_file().parent.mkdir(parents=True, exist_ok=True)
+        localkey.key_file().write_text(f"{file_kid}:" + base64.b64encode(os.urandom(32)).decode() + "\n")
+        os.chmod(localkey.key_file(), 0o600)
+        self.assertEqual(localkey.get_or_create().kid, kc_kid)                 # encrypt: Keychain preferred
+        for kid in (kc_kid, file_kid):
+            k = localkey.require(kid)
+            self.assertEqual(k.kid, kid)
+            k.wipe()
+        with self.assertRaises(localkey.LocalKeyError) as c:
+            localkey.require("lk-unknown")
+        msg = str(c.exception)
+        self.assertIn("lk-unknown", msg)
+        self.assertIn(kc_kid, msg)
+        self.assertIn(file_kid, msg)
 
     def test_file_backend_env_skips_the_keychain(self):
         os.environ["OSS_LOCAL_KEY_BACKEND"] = "file"
@@ -134,6 +180,37 @@ class Keychain(T):
             self.assertEqual(localkey._security(["find-generic-password"]), (127, ""))
 
 
+class PlaintextLeftover(T):
+    def setUp(self):
+        super().setUp()
+        self.home, self.ws = claude_home(self.root)
+
+    def test_capture_and_pull_say_when_old_plaintext_objects_remain(self):
+        out = self.root / "cap"
+        capture.capture("claude", out, user_home=self.home, full=True, workspace=self.ws, alg="none")
+        n = len(objs(out))
+        rc, o, err = run("capture", "--harness", "claude", "--out", str(out), "--workspace", str(self.ws), "--user-home", str(self.home), "--full")
+        self.assertEqual(rc, 0, err)
+        self.assertIn(f"NOTE: {n} existing object(s) in {out} are still PLAINTEXT", o)
+        self.assertIn("encryption: local-aesgcm-v1", o)
+        self.assertEqual(json.loads((out / "summary.json").read_text())["existing_plaintext_objects"], n)
+        self.assertEqual({e["alg"] for e in objs(out).values()}, {"none"})      # not silently rewritten
+        _, o2, _ = run("capture", "--harness", "claude", "--out", str(self.root / "fresh"), "--workspace", str(self.ws), "--user-home", str(self.home), "--full")
+        self.assertNotIn("NOTE", o2)
+
+    def test_pull_says_so_too(self):
+        svc = FakeService()
+        cap = self.root / "c"
+        capture.capture("claude", cap, user_home=self.home, full=True, workspace=self.ws, alg="none")
+        store.push(svc, SCOPE, cap, TENANT)
+        out = self.root / "p"
+        store.pull(svc, SCOPE, out, TENANT, plaintext=True)
+        with mock.patch.object(cli, "store_client", return_value=(svc, TENANT)):
+            rc, o, _ = run("pull", "--scope", SCOPE, "--out", str(out))
+        self.assertEqual(rc, 0)
+        self.assertIn("still PLAINTEXT (alg none) and were not rewritten", o)
+
+
 class Envelope(T):
     def rec(self, i="a" * 32):
         return {"id": i, "type": "memory.fact", "harness": "claude", "created_at": "2026-01-02T03:04:05Z", "payload": {"text": "SECRET-MARKER"}}
@@ -150,6 +227,12 @@ class Envelope(T):
         self.assertNotIn("record", env)
         self.assertEqual(envelope.open_envelope(env), self.rec())
 
+    def test_aad_path_matches_the_store_key_layout(self):
+        env = envelope.seal(self.rec(), crypto.LOCAL_ALG, scope="personal", lk=self.lk)
+        self.assertEqual(crypto.local_path(env), envelope.object_key(env))
+        env2 = {**env, "created_at": None}
+        self.assertEqual(crypto.local_path(env2), envelope.object_key(env2))
+
     def test_fresh_nonce_per_object(self):
         a = envelope.seal(self.rec(), crypto.LOCAL_ALG, lk=self.lk)
         b = envelope.seal(self.rec(), crypto.LOCAL_ALG, lk=self.lk)
@@ -159,7 +242,7 @@ class Envelope(T):
         env = envelope.seal(self.rec(), crypto.LOCAL_ALG, lk=self.lk)
         other = localkey.LocalKey("lk-other", os.urandom(32))
         with self.assertRaises(envelope.LocalKeyProblem):
-            envelope.open_envelope(env, local_key=lambda: other)
+            envelope.open_envelope(env, local_key=lambda kid: other)
 
     def test_missing_key(self):
         env = envelope.seal(self.rec(), crypto.LOCAL_ALG, lk=self.lk)
@@ -306,6 +389,15 @@ class HydrateReads(T):
         f = localkey.key_file()
         f.write_text("lk-wrong:" + base64.b64encode(os.urandom(32)).decode() + "\n")
         rc, out, err = self.hy()
+        self.assertEqual(rc, 1)
+        self.assertIn("were encrypted with key", err)
+        self.assertIn("lk-wrong", err)
+        self.assertFalse((self.target / "AGENTS.md").exists())
+
+    def test_same_key_id_but_different_key_bytes_fails_the_tag_check(self):
+        kid = localkey.load().kid
+        localkey.key_file().write_text(f"{kid}:" + base64.b64encode(os.urandom(32)).decode() + "\n")
+        rc, _, err = self.hy()
         self.assertEqual(rc, 1)
         self.assertIn("wrong local key, or the object was altered or moved", err)
         self.assertFalse((self.target / "AGENTS.md").exists())

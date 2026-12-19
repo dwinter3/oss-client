@@ -51,8 +51,12 @@ def key_file():
     return paths.home() / "keys" / FILE_NAME
 
 
+NOT_FOUND = 44   # `security find-generic-password` exit status for "item could not be found" (errSecItemNotFound)
+
+
 def _security(args, stdin=None):
-    """Run the macOS `security` CLI; returns (returncode, stdout). Tests replace this; they never touch the real Keychain."""
+    """Run the macOS `security` CLI; returns (returncode, stdout). 127 = it could not be run at all. Tests replace this; they
+    never touch the real Keychain."""
     try:
         r = subprocess.run(["security", *args], capture_output=True, text=True, timeout=30, input=stdin)
     except (OSError, subprocess.SubprocessError):
@@ -83,10 +87,16 @@ def _parse(value):
 
 
 def _from_keychain():
+    """-> (key or None, error or None). Only the not-found status means "no key here"; any other failure (locked Keychain,
+    denied prompt, timeout) is an error, never "absent", so a hiccup can never lead to a second key being minted."""
     if not _keychain_enabled():
-        return None
+        return None, None
     rc, out = _security(["find-generic-password", "-s", SERVICE, "-a", _account(), "-w"])
-    return _parse(out) if rc == 0 and out.strip() else None
+    if rc == 0 and out.strip():
+        return _parse(out), None
+    if rc in (NOT_FOUND, 127):          # not found, or no `security` binary at all
+        return None, None
+    return None, f"the macOS Keychain could not be read (security exit {rc}); unlock it, or set OSS_LOCAL_KEY_BACKEND=file to use the key file"
 
 
 def _from_file():
@@ -102,9 +112,33 @@ def _from_file():
     return _parse(text)
 
 
-def load():
-    """The existing key, or None if this OSS home has none yet. Raises LocalKeyError if one exists but is unusable."""
-    return _from_keychain() or _from_file()
+def _all():
+    """Every key this machine holds for this OSS home, Keychain first -> (list, keychain error or None)."""
+    kc, kc_err = _from_keychain()
+    try:
+        f = _from_file()
+    except LocalKeyError:
+        if kc:
+            kc.wipe()
+        raise
+    return [k for k in (kc, f) if k], kc_err
+
+
+def _wipe_all(keys, keep=None):
+    for k in keys:
+        if k is not keep:
+            k.wipe()
+
+
+def load(kid=None):
+    """The key for `kid` (the preferred key, Keychain first, when kid is None), or None if there is none. Raises LocalKeyError
+    if the Keychain could not be read and no other key matches."""
+    keys, kc_err = _all()
+    pick = next((k for k in keys if kid is None or k.kid == kid), None)
+    _wipe_all(keys, pick)
+    if pick is None and kc_err:
+        raise LocalKeyError(kc_err)
+    return pick
 
 
 def _create():
@@ -112,11 +146,16 @@ def _create():
     raw = os.urandom(KEY_LEN)
     value = f"{kid}:{base64.b64encode(raw).decode()}"
     if _keychain_enabled():
-        # -U updates in place. The value is on argv for the instant `security` runs (the CLI has no stdin form); this
-        # happens once, at key creation, and is visible only to processes that can already read this user's process list.
-        rc, _ = _security(["add-generic-password", "-s", SERVICE, "-a", _account(), "-U", "-w", value])
-        if rc == 0:
-            return LocalKey(kid, raw)
+        # `security -i` takes the command on stdin, so the key is never on argv. No -U: an existing item is never
+        # overwritten. Success is verified by reading it back (the interactive mode's exit status is not trusted).
+        cmd = f'add-generic-password -s {SERVICE} -a "{_account().replace(chr(34), "")}" -w {value}\n'
+        _security(["-i"], stdin=cmd)
+        back, _ = _from_keychain()
+        if back is not None:
+            ok = back.kid == kid
+            back.wipe()
+            if ok:
+                return LocalKey(kid, raw)
     d = key_file().parent
     d.mkdir(parents=True, exist_ok=True)
     os.chmod(d, 0o700)
@@ -127,14 +166,29 @@ def _create():
 
 
 def get_or_create():
-    """For the encrypt path: the key, created on first use."""
-    return load() or _create()
+    """For the encrypt path: the preferred key, created on first use. Never creates while the Keychain is merely unreadable."""
+    keys, kc_err = _all()
+    if keys:
+        _wipe_all(keys, keys[0])
+        return keys[0]
+    if kc_err:
+        raise LocalKeyError(kc_err)
+    return _create()
 
 
-def require():
-    """For the decrypt path: the key, or a clear error. Never creates one (a fresh key could not open old objects)."""
-    k = load()
-    if k is None:
+def require(kid=None):
+    """For the decrypt path: the key for `kid`, or a clear error naming the wanted and available key ids. Never creates one
+    (a fresh key could not open old objects). Key ids are not secret."""
+    keys, kc_err = _all()
+    pick = next((k for k in keys if kid is None or k.kid == kid), None)
+    have = [k.kid for k in keys]
+    _wipe_all(keys, pick)
+    if pick is not None:
+        return pick
+    if kc_err:
+        raise LocalKeyError(kc_err)
+    if not have:
         raise LocalKeyError("this machine has no local at-rest key for these objects (OSS home "
                             f"{paths.home()}); they were encrypted elsewhere or the key was deleted, so they cannot be read here")
-    return k
+    raise LocalKeyError(f"these objects were encrypted with key {kid}, but this machine's key for {paths.home()} is {', '.join(have)}; "
+                        "restore the key they were encrypted with")

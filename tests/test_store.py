@@ -375,8 +375,9 @@ class TestCli(T):
         self.cfg = self.root / "bridged.json"
         self.cfg.write_text(json.dumps({"store_api": "https://store.invalid", "hub_key_file": str(self.key), "tenant": TENANT,
                                         "store_agent_id": "ag_0000000000000001"}))
+        _prev_home = os.environ.get("OSS_HOME")
         os.environ["OSS_HOME"] = str(self.root / "home")
-        self.addCleanup(os.environ.pop, "OSS_HOME", None)
+        self.addCleanup(lambda p=_prev_home: os.environ.pop("OSS_HOME", None) if p is None else os.environ.__setitem__("OSS_HOME", p))
         self.svc = FakeService()
         self.seen = {}
         orig = self._orig_init = store.StoreClient.__init__

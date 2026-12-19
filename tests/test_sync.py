@@ -379,8 +379,9 @@ class TestHydrate(T):
         manifest = []
         hydrate.hydrate("codex", out, t, manifest)
         from oss import paths
+        _prev_home = os.environ.get("OSS_HOME")
         os.environ["OSS_HOME"] = str(self.root / "ossh")
-        self.addCleanup(os.environ.pop, "OSS_HOME", None)
+        self.addCleanup(lambda p=_prev_home: os.environ.pop("OSS_HOME", None) if p is None else os.environ.__setitem__("OSS_HOME", p))
         adir = paths.agent_dir("demo")
         adir.mkdir(parents=True)
         (adir / "written.json").write_text(json.dumps(manifest))
