@@ -114,10 +114,11 @@ class Grm11CliTests(unittest.TestCase):
 
         # capture / hydrate also accept uppercase & display names
         with tempfile.TemporaryDirectory() as tmp:
-            rc_hy, _out_hy, err_hy = self.invoke("hydrate", "--harness", "Claude Code", "--workspace", tmp)
-            # Reaches cmd_hydrate ("hydrate needs --in DIR"). Missing --in is usage, exit 2, with that message rather than argparse's.
-            self.assertEqual(rc_hy, 2, err_hy)
-            self.assertIn("--in DIR", err_hy)
+            seen = []
+            with mock.patch.object(cli, "cmd_hydrate", side_effect=lambda a: seen.append(a.harness) or 0):
+                rc_hy, _out_hy, err_hy = self.invoke("hydrate", "--harness", "Claude Code", "--workspace", tmp)
+            self.assertEqual(rc_hy, 0, err_hy)
+            self.assertEqual(seen, ["claude"])
 
     def test_unknown_harness_gives_did_you_mean_and_choices(self):
         rc, _out, err = self.invoke("join", "--harness", "Claudee", "--agent", "demo")

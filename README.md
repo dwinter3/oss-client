@@ -181,8 +181,22 @@ oss/sync/           capture readers (claude, codex), redaction, settings denylis
 oss/installer.py    install, update, rollback, verification
 oss/harness/*.py    one writer per harness
 oss/marketplace/    Claude Code marketplace and the `oss` plugin
-tests/              unit tests (python -m unittest discover -s tests)
+tests/              unit tests (run them with tools/test.sh)
+tools/test.sh       the one way to run the tests
 ```
+
+## Running the tests
+
+`tools/test.sh` is the one way to run the tests, for developers, lanes and QA. It runs the suite the way CI does (Python 3.13 where available, the package installed with its dependencies into a repo-local `.venv`, then `python -m unittest discover -s tests`), so a failure there is a real failure, not an environment difference. System `python3` without `cryptography` fails `tests.test_store` at import; do not use it to judge the suite.
+
+```
+tools/test.sh                        # the whole suite
+tools/test.sh -v                     # extra arguments go to `unittest discover`
+tools/test.sh -p 'test_status*.py'   # a subset
+OSS_TEST_PYTHON=3.12 tools/test.sh   # another Python minor, if 3.13 is not installed
+```
+
+It creates `.venv` once and reinstalls only when `pyproject.toml` or the Python changed; it exits nonzero on any failure and does not touch your HOME config.
 
 See docs/SPIKE-CLAUDE-CHANNEL.md and docs/AGY-ADAPTER.md.
 

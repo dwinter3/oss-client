@@ -135,7 +135,7 @@ class ExitCodeTable(Env):
             _row("hydrate", 1, ("hydrate", "--harness", "claude", "--workspace", str(ws), "--in", str(empty_in)),
                  "no capture data"),
             _row("hydrate", 2, ("hydrate", "--harness", "claude", "--workspace", str(ws)),
-                 "--in DIR"),
+                 "no such directory"),
             _row("push", 0, ("push", *store_flags, scope, "--in", str(root / "push-ok")),
                  "0 uploaded", cm=lambda: _list_returns([])),
             _row("push", 1, ("push", *store_flags, scope, "--in", str(push_empty)),

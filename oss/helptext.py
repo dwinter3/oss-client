@@ -1,6 +1,20 @@
 """Help topics. `oss help messaging` says where each messaging job lives TODAY. Only what exists is described: the MCP
 tools are checked against oss_mcp.py by tests/test_help_messaging.py, so this text cannot silently drift."""
 
+LEAVE_HELP = "stop using OSS for one agent: undo its harness config edits, remove it from the daemon, delete its binding and local files"
+LEAVE_DESCRIPTION = ("Undo `oss join` for one agent: the harness config edits join made are reverted, the daemon drop-in is removed and the "
+                     "daemon told to reload, the agent's hub binding is revoked, and ~/.oss/agents/NAME is deleted. When the last Claude "
+                     "agent leaves, the oss marketplace is also removed from Claude Code. The oss client itself stays installed, and your "
+                     "daemon is not stopped or restarted.")
+UPDATE_HELP = ("install a newer signed release (checksum and attestation checked, stable symlinks flipped, rolled back if it fails); "
+               "--rollback returns to the previous version")
+COMMON_OPTIONS = ("Common options (run `oss <command> --help` for all of them):\n"
+                  "  join    --harness H --agent NAME [--scope S] [--workspace DIR] [--daemon-config FILE] [--dry-run]\n"
+                  "  leave   --agent NAME [--keep-binding]\n"
+                  "  run     --harness H --agent NAME [--print] [-- harness args]\n"
+                  "  doctor  [--agent NAME] [--json]\n"
+                  "  update  [--from WHEEL] [--tag TAG] [--rollback] [--pin VERSION | --unpin]")
+
 MESSAGING_EPILOG = ("Sending and reading messages: the oss command only sets things up. Messaging itself happens inside your\n"
                     "agent (MCP tools) or in the web console. Run `oss help messaging` for where each job lives.")
 
