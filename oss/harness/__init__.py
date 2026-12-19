@@ -33,6 +33,11 @@ class Ctx:
         return e
 
 
+def inbox_spec(ctx):
+    """The drop-in spec of every harness that is woken through an inbox file: signed records (SEC-INBOX-HMAC)."""
+    return {"adapter": "claude", "inbox": ctx.inbox, "reply": "tool", "agent": ctx.name, "inbox_signed": True}
+
+
 def run(argv, cwd=None, timeout=60):
     r = subprocess.run(argv, cwd=cwd, capture_output=True, text=True, timeout=timeout)
     return r.returncode, (r.stdout + r.stderr).strip()

@@ -1,6 +1,6 @@
 """oss join / leave / doctor against an in-process daemon (real socket, real ledger, fake hub) and fake harness
 binaries. Everything lives in a temp OSS_HOME and a temp user home: no real harness config is touched."""
-import contextlib, io, json, os, stat, sys, tempfile, unittest  # noqa: E401
+import contextlib, gc, io, json, os, stat, sys, tempfile, time, unittest, warnings  # noqa: E401
 from unittest import mock
 from pathlib import Path
 
@@ -18,6 +18,9 @@ class Env(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
+        # `oss run` chdirs into the agent workspace in-process (cli.py), which lives under self.tmp. Cleanups run LIFO, so
+        # this one runs before tmp.cleanup: the process never sits in a deleted directory when the next test starts.
+        self.addCleanup(os.chdir, os.getcwd())
         r = Path(self.tmp.name)
         self.root, self.uhome, self.ossh, self.bin = r, r / "uhome", r / "oss", r / "fakebin"
         for d in (self.uhome, self.ossh / "bin", self.bin):
@@ -30,11 +33,15 @@ class Env(unittest.TestCase):
                          f'[ "$1 $2 $3" = "plugin marketplace list" ] && echo "oss"\n'
                          f'[ "$1 $2" = "plugin list" ] && echo "oss@oss"\nexit 0\n')
             f.chmod(0o755)
+        (self.ossh / "state.json").write_text('{"current": "0", "previous": []}')   # a managed install, so doctor's install checks are ok
+        (self.ossh / "versions" / "0" / "venv" / "bin").mkdir(parents=True)
+        (self.ossh / "versions" / "0" / "venv" / "bin" / "oss").write_text("#!/bin/sh\n")
+        (self.ossh / "bin" / "oss").symlink_to(self.ossh / "versions" / "0" / "venv" / "bin" / "oss")
         (self.ossh / "bin" / "oss-shim").write_text("#!/bin/sh\n")
         (self.ossh / "bin" / "oss-shim").chmod(0o755)
         (self.ossh / "marketplace" / ".claude-plugin").mkdir(parents=True)
         (self.ossh / "marketplace" / ".claude-plugin" / "marketplace.json").write_text("{}")
-        self.env = {"OSS_HOME": str(self.ossh), "PATH": f"{self.bin}:{os.environ['PATH']}"}
+        self.env = {"OSS_HOME": str(self.ossh), "PATH": f"{self.bin}:{self.ossh / 'bin'}:{os.environ['PATH']}"}
         old = {k: os.environ.get(k) for k in self.env}
         os.environ.update(self.env)
         self.addCleanup(lambda: [os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v) for k, v in old.items()])
@@ -47,10 +54,20 @@ class Env(unittest.TestCase):
         specs, dropins = b.load_agents(self.cfg)
         names = {self.api.register(n): n for n in specs}
         self.ledger = b.Ledger(r / "l.db")
+        self.addCleanup(self.ledger.close)   # the fixture's own connection: left open it surfaced as ResourceWarning in later tests
         self.d = b.Daemon(None, self.api, self.ledger, {a: FakeAdapter() for a in names}, "t", names=names)
         self.d.specs, self.d.dropins = dict(specs), set()
+        self.addCleanup(self.d.replies.close)   # the Daemon's second (shared) ledger connection
         self.d.reload_source = lambda: b.load_agents(self.cfg)
         self.d.reload_lock = self.d.reload_lock
+        # The fixture daemon logs from its own threads (including "socket-listener-dead" when the socket is closed at teardown).
+        # Those lines go to a captured list, never to sys.stderr, where a late one would land inside another test's
+        # redirect_stderr (the test_doctor_json flake). Cleanups run last-in first-out: close, wait for the listener, restore.
+        self.daemon_log = []
+        real_log = b.log
+        b.log = lambda event, **kw: self.daemon_log.append((event, kw))
+        self.addCleanup(lambda: setattr(b, "log", real_log))
+        self.addCleanup(self._wait_for_listener_exit)
         self.srv = b.serve_socket(self.d, str(r / "d.sock"))
         self.addCleanup(self.srv.close)
         self._orig = b.build_adapter, b.Api.policy
@@ -58,14 +75,28 @@ class Env(unittest.TestCase):
         b.Api.policy = lambda self_: {}
         self.addCleanup(lambda: (setattr(b, "build_adapter", self._orig[0]), setattr(b.Api, "policy", self._orig[1])))
 
+    def _wait_for_listener_exit(self, timeout=5.0):
+        # TEST-FLAKE-02: wait for the accept loop itself, not for a log line. A loop still blocked in accept() when the next test opens
+        # its socket can accept that test's connections (see _Listener in oss/bridged.py).
+        self.srv.thread.join(timeout)
+        self.assertFalse(self.srv.thread.is_alive(), "the daemon's accept loop did not stop after the listener was closed")
+
     def run_cli(self, *argv):
         out, err = io.StringIO(), io.StringIO()
-        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            try:
-                rc = cli.main(list(argv))
-            except SystemExit as e:
-                rc = e.code if isinstance(e.code, int) else 1
-                err.write(str(e.code) + "\n")
+        # Unclosed sqlite connections (ledgers opened by earlier tests or by the CLI itself) are reported by the garbage
+        # collector as ResourceWarning on stderr at an arbitrary later moment, which landed in whichever test happened to be
+        # capturing (the other half of the test_doctor_json flake; unittest enables these warnings, production does not).
+        # Collect before and after under an ignore filter so a stale one can never surface mid-test.
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", ResourceWarning)
+            gc.collect()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                try:
+                    rc = cli.main(list(argv))
+                except SystemExit as e:
+                    rc = e.code if isinstance(e.code, int) else 1
+                    err.write(str(e.code) + "\n")
+            gc.collect()
         return rc, out.getvalue(), err.getvalue()
 
     def join(self, harness, agent, *extra):

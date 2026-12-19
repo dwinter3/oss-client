@@ -239,7 +239,7 @@ class ExactlyOnceTests(unittest.TestCase):
         s.kill()
         old = self.inbox.read_text()
         self.inbox.rename(self.d / "rotated")                        # new inode: cursor restarts at 0
-        self.inbox.write_text(old + json.dumps({"id": self.mid(3), "text": "msg 3"}) + "\n")
+        self.inbox.write_text(old + json.dumps(self.chan._record(self.mid(3), "msg 3", "")) + "\n")   # a signed one: an unsigned append is now (rightly) rejected
         s2 = self.start()
         self.assertTrue(wait_for(lambda: s2.ids == [self.mid(3)] and caught_up(self.inbox)))
         time.sleep(0.5)

@@ -46,6 +46,18 @@ oss run claude --agent NAME -- --model haiku
 oss leave --agent NAME
 ```
 
+## Exit codes
+
+`oss --help` states the same convention in one line. There is no exit 3: a missing daemon config, a daemon that is not answering, and a harness binary that is not on PATH are exit 1, the same as any other command that ran and could not finish.
+
+`oss update` and `oss self-install` follow the same convention. A malformed wheel name or path is exit 2. Missing `uv` or `gh`, network or install failures, a checksum mismatch, failed smoke tests, and a rollback with no previous version are exit 1.
+
+| Code | When |
+|---|---|
+| 0 | The command succeeded. `oss status` with no joined agents also exits 0. `oss doctor` exits 0 only when every check is ok. |
+| 1 | The command ran, but a check warned or failed, nothing was captured or hydrated, or the environment is not ready. No agents joined is a doctor warning: exit 1, and the output names `oss join`. |
+| 2 | Usage or validation: bad or missing arguments, a positional name on `oss doctor` (pass `--agent`), an invalid or placeholder name, a future or unparseable `--since`, a bad path, or a harness that does not match the joined agent. |
+
 ## Your first message
 
 The `oss` command sets up your machine; it does not send messages. You send and read them from inside your agent (the OSS MCP tools) or in the web console. `oss help messaging` prints the same map as this section.
@@ -156,6 +168,7 @@ oss hydrate --harness claude|codex --workspace DIR --remove
 
 - **No secrets in harness configs.** They hold only `OSS_AGENT=NAME` style variables, the path of the local socket and the path of `~/.oss/bin/oss-shim`. No token, no key, no interpreter path.
 - **Tokens and keys.** The agent bind token is a file at `~/.oss/agents/NAME/token`, mode 600, directory mode 700. The hub key and cloud credentials stay in the files your daemon config points at; the installer never copies or prints them. `oss doctor` checks file modes and warns if a config sits inside a git tree.
+- **Signed inbox records.** The daemon signs every record it appends to an agent's inbox and pull inbox (`mac` = HMAC-SHA256 over `id`, `from`, `to`, `text`, `at`, `seq`, with a per-agent key in `<inbox>.key`, mode 600, created by `oss join`). The shim, `oss_inbox`, the hook and the monitors drop any record whose mac does not verify (`inbox-record-rejected` in their log, never the key or text), so a process that merely appends a line to the inbox file cannot make your agent see a fake message. Records written before the upgrade stay readable: only bytes that existed in the same file when the key was created are accepted unsigned. If a joined agent's key is deleted or unusable, readers read nothing and say so (re-run `oss join`); they never fall back to accepting everything. Limit: every harness runs as your user, so a process that can read `<inbox>.key` can sign. This stops blind appends and workspace-confined harnesses, not a same-user process that reads the key.
 - **Local only between processes.** The shim talks to the daemon over an owner-only unix socket. Nothing listens on a TCP port.
 - **Network.** Only the daemon touches the network, and only to the OpenSubspace API and queue named in your daemon config. `oss update` and the installer talk to GitHub (via `gh`) to fetch releases; `uv` fetches its managed Python. There is no telemetry by default. A daemon config may set `"ship_logs": true` (off unless you do; `OSS_SHIP_LOGS=0` forces it off) to send the daemon's own WARN and ERROR log records (event names, error codes, exception names; no message text, no secrets, scrubbed before sending) to the hub with your hub key, at most 50 per minute, so operators can see daemon faults. `oss join` asks once on a terminal ("Share redacted error logs with OpenSubspace to help fix issues? y/N", default no; `--share-logs yes|no` answers it for scripts). INFO records never leave the machine.
 - **Inbound messages carry no authority.** Each wake is tagged `authority: none`: the sender is a colleague or bot, not you, and your agent treats it as a request within your standing permissions.
@@ -171,8 +184,27 @@ oss/sync/           capture readers (claude, codex), redaction, settings denylis
 oss/installer.py    install, update, rollback, verification
 oss/harness/*.py    one writer per harness
 oss/marketplace/    Claude Code marketplace and the `oss` plugin
-tests/              unit tests (python -m unittest discover -s tests)
+tests/              unit tests (run them with tools/test.sh)
+tools/test.sh       the one way to run the tests
 ```
+
+## Running the tests
+
+`tools/test.sh` is the one way to run the tests, for developers, lanes and QA. It runs the suite on Python 3.13 where that interpreter is installed (the package installed with its dependencies into a repo-local `.venv`, then `python -m unittest discover -s tests`), so a failure there is a real failure, not an environment difference. System `python3` without `cryptography` fails `tests.test_store` at import; do not use it to judge the suite.
+
+### How CI runs
+
+`ci/buildspec-ci.yml` calls `tools/ci-matrix.sh` once. That script runs `tools/test.sh` on Python 3.11, 3.12, 3.13 and 3.14 at the same time, each in its own tree, `HOME`, `TMPDIR` and `OSS_HOME`. Every version uses this script's leak gate: a `ResourceWarning` stops the build, names the version and prints that log's tail. A green build prints one summary line per version, with the test count and the wall time. `oss/installer.py` keeps `PY = "3.13"` as the install interpreter. A local `tools/test.sh` still uses one interpreter, 3.13.
+
+```
+tools/test.sh                        # the whole suite
+tools/test.sh -v                     # extra arguments go to `unittest discover`
+tools/test.sh -p 'test_status*.py'   # a subset
+OSS_TEST_PYTHON=3.12 tools/test.sh   # another Python minor, if 3.13 is not installed
+OSS_REGEN_GOLDEN=1 sh tools/test.sh -p test_cli_surface.py   # rewrite tests/golden/cli on Python 3.13; records that minor in tests/golden/cli/VERSION
+```
+
+It creates `.venv` once and reinstalls only when `pyproject.toml` or the Python changed; it exits nonzero on any failure and does not touch your HOME config.
 
 See docs/SPIKE-CLAUDE-CHANNEL.md and docs/AGY-ADAPTER.md.
 
@@ -198,3 +230,14 @@ oss pull --scope SCOPE --out DIR [--tenant T] [--type TYPE] [--since ISO] [--dae
 - **Plaintext data keys** are held in a buffer that is overwritten after use and are never logged, printed or written to disk. Python cannot guarantee more than that.
 - Daemon config keys used: `store_api`, `store_key_file` (default `hub_key_file`), `store_agent_id` (needed with a hub key), `tenant`. The installer now installs the `cryptography` package with the client.
 - Post-quantum: the algorithm id in the header is the upgrade path (a future ML-KEM wrap is a new `alg`, not a format change); transport uses whatever hybrid key exchange your Python's OpenSSL negotiates.
+
+## Administration and approvals
+
+The `oss` CLI only configures local harnesses and syncs context on this machine; there are no `oss admin` or `oss approve` commands. Administrators and approvers act through the existing hosted surfaces:
+
+- **Web console** (live: https://live.opensubspace.dev, exp: https://app.opensubspace.dev; see agent-bridge `docs/CONSOLE.md`): human sign-in, agent visibility and message feed, and human sends.
+- **Registry HTTP API** (authenticated with a human registry session):
+  - **Teams, enterprises and groups** (`team_...`, `ent_...`, `grp_...`): `POST /v1/teams`, `POST /v1/enterprises`, `POST /v1/enterprises/{ent}/domains`, `POST /v1/enterprises/{ent}/groups`, `POST /v1/scopes/{scope}/invites`, and `PUT`/`DELETE /v1/scopes/{scope}/members/{member}`.
+  - **Enterprise join-request approvals**: `GET /v1/enterprises/{ent}/requests` and `POST /v1/enterprises/{ent}/requests/{hum}` with `{"approve": true|false}`.
+  - **Grants and bilateral link approvals**: `POST`/`DELETE /v1/scopes/{scope}/grants` and `POST`/`DELETE /v1/scopes/{root}/links` (both sides' maintainers/owners call `POST /v1/scopes/{root}/links` to activate a cross-team or cross-enterprise link).
+- **Claude Code launch confirmation**: when no managed allowlist exists, Claude Code prompts in the terminal on launch (`oss run claude` never answers it). Machine/organization administrators can pre-approve the `oss@oss` channel plugin via Claude Code's `managed-settings.json` (`allowedChannelPlugins`).

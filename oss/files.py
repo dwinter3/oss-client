@@ -4,12 +4,18 @@ import json, os, shutil, tempfile, time
 from pathlib import Path
 
 
+DRY = None   # `oss join --dry-run` sets this to a list: edits are checked and recorded in the manifest, nothing is written
+
+
 class Conflict(ValueError):
     """Something else already owns the key; refuse rather than overwrite."""
 
 
 def atomic_write(path, text, mode=None):
     path = Path(path)
+    if DRY is not None:
+        DRY.append(str(path))
+        return
     path.parent.mkdir(parents=True, exist_ok=True)
     if mode is None:
         try:
@@ -32,6 +38,8 @@ def atomic_write(path, text, mode=None):
 def backup(path):
     """One backup per file, made before our first edit: <file>.pre-oss."""
     path = Path(path)
+    if DRY is not None:
+        return None
     bak = path.with_name(path.name + ".pre-oss")
     if path.exists() and not bak.exists():
         shutil.copy2(path, bak)

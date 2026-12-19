@@ -1,0 +1,16 @@
+usage: oss doctor [-h] [--agent AGENT] [--json]
+
+The diagnostic checklist. `oss status` is the short list of agents joined on
+this machine; this command is not that list. Always runs its checks, with or
+without agents: install (version, managed venv, shim, PATH), daemon config,
+daemon socket, hub reachability (no token is printed) and joined agents with
+their harness and binding. Each check is ok, warn or fail. Exit codes: 0 only
+when every check is ok; 1 on any warn or fail (including no agents joined yet,
+which prints the next command); 2 bad usage. --json prints {version, home,
+agents, checks: [{name, status, ok, detail}], ok}.
+
+options:
+  -h, --help     show this help message and exit
+  --agent AGENT  check only this agent (default: every agent joined on this
+                 machine)
+  --json         print the results as JSON instead of text

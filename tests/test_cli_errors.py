@@ -69,16 +69,18 @@ class CliFlagErrorTests(unittest.TestCase):
             with self.subTest(argv=argv):
                 rc, _out, err = self.invoke(*argv)
                 self.assertEqual(rc, 2)
-                self.assertIn("usage: oss [-h] [--version]", err)
-                self.assertRegex(err, r"\{(?:[a-z-]+,)*join,leave")   # help topics (GRM-14, GRM-18) may precede join
+                self.assertTrue(err.startswith("oss: error: "), err)     # GRM-79: one error line plus one hint line, no usage block
+                self.assertEqual(len(err.strip().splitlines()), 2, err)
+                self.assertNotIn("{join,leave", err)
+                self.assertNotIn("usage:", err)
                 self.assertIn("--bogus", err)
-                self.assertNotIn("usage: oss status", err)
 
     def test_unknown_subcommand_prints_top_level_usage(self):
         rc, _out, err = self.invoke("nonexistent-subcmd")
         self.assertEqual(rc, 2)
-        self.assertIn("usage: oss [-h] [--version]", err)
-        self.assertIn("nonexistent-subcmd", err)
+        self.assertTrue(err.startswith("oss: error: unknown command 'nonexistent-subcmd'"), err)
+        self.assertIn("Run 'oss --help' for commands, or 'oss <command> --help'.", err)
+        self.assertNotIn("{join,leave", err)
 
     def test_help_and_version_behave_normally(self):
         for argv in (("--help",), ("--version",), ("status", "--help"), ("join", "-h"), ("capture", "--help")):
@@ -100,7 +102,9 @@ class CliFlagErrorTests(unittest.TestCase):
         self.assertEqual(out_v, out_ver)
         self.assertTrue(out_v.strip())
         self.assertNotIn("required: cmd", err_v)
-        for flag in ("-V", "-vv",):
+        rc_cap, out_cap, err_cap = self.invoke("-V")   # GRM-21: -V is the same as -v
+        self.assertEqual((rc_cap, out_cap, err_cap), (0, out_ver, ""))
+        for flag in ("-vv",):
             with self.subTest(flag=flag):
                 rc, _out, err = self.invoke(flag)
                 self.assertEqual(rc, 2)

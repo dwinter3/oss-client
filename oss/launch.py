@@ -14,6 +14,8 @@ def resolve_env(agent):
     env = {"AB_AGENT": agent, "AB_SOCKET": ad["socket"], "AB_BINDING_FILE": ad["token_file"]}
     if ad.get("channel"):
         env["AB_CHANNEL_INBOX"] = ad["inbox"]
+        if ad.get("inbox_signed"):
+            env["AB_INBOX_SIGNED"] = "1"   # set by the shim from agent.json: a deleted key is an error, not "unsigned mode"
     return env, ad
 
 

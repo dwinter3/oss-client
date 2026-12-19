@@ -5,7 +5,7 @@ import json, shutil
 from pathlib import Path
 
 from .. import files, paths
-from . import run, version_of
+from . import inbox_spec, run, version_of
 
 NAME, WAKE, DEFAULT_SCOPE, SCOPES = "claude", "channel", "project", ("project", "local")
 PLUGIN, MARKETPLACE = "oss", "oss"
@@ -17,7 +17,7 @@ def binary():
 
 
 def adapter_spec(ctx):
-    return {"adapter": "claude", "inbox": ctx.inbox, "reply": "tool"}
+    return inbox_spec(ctx)
 
 
 def marketplace_dir():
@@ -25,6 +25,10 @@ def marketplace_dir():
 
 
 def write(ctx):
+    if files.DRY is not None:   # dry run: the plugin install and marketplace steps are only described by the caller
+        files.json_set(ctx.workspace / ".claude" / "settings.local.json", ["permissions", "allow"], TOOLS,
+                       ctx.manifest, replace=ctx.replace)
+        return
     exe = shutil.which("claude")
     if not exe:
         raise RuntimeError("claude is not on PATH; install Claude Code first")

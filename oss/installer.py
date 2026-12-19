@@ -14,6 +14,10 @@ PY = "3.13"
 KEEP = 3
 
 
+class UsageError(Exception):
+    pass
+
+
 def _vdir(v):
     return paths.home() / "versions" / v
 
@@ -29,8 +33,8 @@ def _save_state(st):
 
 def wheel_version(wheel):
     m = re.match(r"oss_client-([0-9][^-]*)-", Path(wheel).name)
-    if not m:
-        raise SystemExit(f"oss: {wheel} does not look like an oss_client wheel")
+    if not m or not Path(wheel).is_file():
+        raise UsageError(f"oss: {wheel} does not look like an oss_client wheel")
     return m.group(1)
 
 

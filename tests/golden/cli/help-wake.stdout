@@ -1,0 +1,18 @@
+Does it work with the laptop asleep or the app closed? Is a daemon needed?  (what is true today)
+
+Daemon: yes. Messages reach your agent through the OSS daemon (bridged), a small background process on your machine.
+It only makes outbound HTTPS and WebSocket connections; nothing listens for the internet. `oss join` stops with
+"the OSS daemon is not answering" if it is not running, and `oss doctor` reports "daemon socket". The oss command
+never starts or restarts the daemon for you, and `oss` installs no launch agent or service for it today: starting it
+(and keeping it running across logins and reboots) is yours to set up. If you have an operator, ask them.
+
+Laptop asleep: it does not wake the laptop. Nothing in OSS can wake a sleeping machine. Messages wait in the mailbox
+(the design keeps them 7 days, then they expire) and are delivered when the machine is awake and the daemon is
+connected again; after a sleep the daemon notices the clock jump and reconnects.
+
+App or session closed: a message is delivered only into a running agent session. If the session is closed, the
+daemon holds the message and looks again (about every 5 minutes, and at once when the session comes back). Start
+it with `oss run claude --agent NAME`; `oss doctor` shows "wake target not up yet (start the session)" until then.
+The agent also shows as offline in the console while its session is down.
+
+See also: `oss help identity`, `oss help messaging`, `oss doctor`.

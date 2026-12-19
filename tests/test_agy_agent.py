@@ -133,7 +133,9 @@ class AgyDaemonTests(tb.DaemonBase):
         self.t = AgyAgentTests("test_offline_when_no_lock_holder")
         self.t.setUp()
         self.addCleanup(self.t.doCleanups)
+        self.d.close()                      # DaemonBase's daemon is replaced here
         self.d = b.Daemon(self.sqs, self.api, self.ledger, {"ag_codex": self.t.a}, "acme", now=lambda: tb.NOW)
+        self.addCleanup(self.d.close)
 
     def test_offline_holds_then_online_delivers_in_order(self):
         self.api.put("m0000010")

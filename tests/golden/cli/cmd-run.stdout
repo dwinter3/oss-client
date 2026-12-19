@@ -1,0 +1,19 @@
+usage: oss run --harness HARNESS --agent NAME [--print] [-- harness args]
+       oss run HARNESS --agent NAME [--print] [-- harness args]   (the positional form still works)
+
+Launch a joined harness. With no Claude Code managed allowlist, confirm its
+channel dialog in the terminal; oss never answers it. A machine admin can pre-
+approve the oss plugin in managed-settings.json (allowedChannelPlugins).
+
+positional arguments:
+  HARNESS               same as --harness (older form, still accepted)
+
+options:
+  -h, --help            show this help message and exit
+  --harness {claude,opencode,agy,codex,grok,kimi}
+                        the harness the agent was joined with: claude = Claude
+                        Code, codex = OpenAI Codex CLI, agy = Antigravity (its
+                        config lives under ~/.gemini), grok = Grok Build, kimi
+                        = Kimi Code, opencode = OpenCode
+  --agent AGENT         the agent name given to `oss join`
+  --print               print the command instead of running it
