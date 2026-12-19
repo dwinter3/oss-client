@@ -1,5 +1,5 @@
 """oss: join / leave / doctor / run / status / capture / hydrate / update. Deterministic: no model calls anywhere in this file."""
-import argparse, difflib, json, os, re, shutil, subprocess, sys, time
+import argparse, difflib, json, os, re, shutil, subprocess, sys, time, unicodedata
 from pathlib import Path
 
 from . import __version__, bridged, files, paths
@@ -59,11 +59,49 @@ def socket_of(cfg):
     return os.path.expanduser(cfg.get("socket", "~/.grok-bridge/run/bridge.sock"))
 
 
+_QUOTES = "\u201c\u201d\u201e\u201f\u2018\u2019\u201a\u201b\u00ab\u00bb\u2039\u203a\"'`"
+_DASHES = "\u2010\u2011\u2012\u2013\u2014\u2015\u2212\ufe58\ufe63\uff0d"
+_HIDDEN = "\u00a0\u1680\u180e\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u200b\u200c\u200d\u202f\u205f\u2060\u3000\ufeff"
+
+
+def clean_agent_name(value):
+    """Undo paste damage in a name without ever rewriting one silently: one surrounding pair of quotes is stripped; a smart quote,
+    Unicode dash or invisible space left inside is refused by name and U+code, because a-b and a<en dash>b must not collide."""
+    s = str(value)
+    if len(s) >= 2 and s[0] in _QUOTES and s[-1] in _QUOTES:
+        s = s[1:-1]
+    for i, ch in enumerate(s):
+        if ch in _QUOTES and ch not in "\"'`" or ch in _DASHES or ch in _HIDDEN:
+            nm = unicodedata.name(ch, "UNKNOWN CHARACTER")
+            if ch in _DASHES:
+                fix = "type a plain hyphen-minus - (U+002D) instead"
+            elif ch in _QUOTES:
+                fix = "remove it; names use only a-z 0-9 _ - (quotes around the whole name are fine and are stripped)"
+            else:
+                fix = "delete it, or use - between words"
+            raise argparse.ArgumentTypeError(f"--agent has {ch!r} (U+{ord(ch):04X} {nm}) at position {i + 1}; {fix}")
+    return s
+
+
 def _agent_name(value):
-    """argparse type= for every --agent: an empty or whitespace-only name is refused (it used to be silently ignored)."""
+    """argparse type= for every --agent: an empty or whitespace-only name is refused (it used to be silently ignored); paste damage
+    (curly quotes, Unicode dashes, non-breaking or zero-width spaces) is cleaned or refused with the character named (GRM-12)."""
     if not str(value).strip():
         raise argparse.ArgumentTypeError("--agent needs a name (got an empty value)")
-    return value
+    return clean_agent_name(value)
+
+
+def _unicode_dash_flags(raw):
+    """A flag typed with a Unicode dash (macOS autocorrect turns -- into an em dash): (token, ascii form) or None."""
+    for t in raw:
+        if t == "--":
+            return None
+        k = 0
+        while k < len(t) and (t[k] in _DASHES or t[k] == "-"):
+            k += 1
+        if k and any(c in _DASHES for c in t[:k]) and k < len(t) and t[k].isascii() and t[k].isalpha():
+            return t, "--" + t[k:]
+    return None
 
 
 def reject_placeholder_name(name, joined_ok=False):
@@ -1102,6 +1140,12 @@ def main(argv=None):
                     help="path to an existing downloaded file named oss_client-<version>-<python>-<abi>-<platform>.whl")
     si.set_defaults(fn=cmd_self_install)
     raw = list(sys.argv[1:] if argv is None else argv)
+    bad_dash = _unicode_dash_flags(raw)
+    if bad_dash:   # before the command lookup: a token starting with a long dash would otherwise be taken for the command
+        tok, fixed = bad_dash
+        lead = next(c for c in tok if c in _DASHES)
+        p.error(f"unknown option {tok!r}: it starts with {lead!r} (U+{ord(lead):04X} {unicodedata.name(lead, 'DASH')}), not a plain -. "
+                f"Did you mean {fixed.split('=')[0]}? Type two hyphens; autocorrect often turns -- into a long dash.")
     if not raw:
         p.error("no command given. Run 'oss --help' to see commands (e.g. 'oss status', 'oss doctor', 'oss join --help').")
     if raw in (["-v"], ["-V"]):   # a lone -v or -V is --version; any other unknown flag is still named in the error
