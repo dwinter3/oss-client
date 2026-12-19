@@ -26,8 +26,22 @@ class Ctx:
         self.agent_dir = paths.agent_dir(name)
         self.inbox = str(self.agent_dir / "inbox.jsonl")
 
+    def pin(self):
+        """This agent's identity pin (SEC-AGENT-PIN), minted by `oss join` into an owner-only file; "" before the first join."""
+        try:
+            p = self.agent_dir / "pin"
+            return p.read_text().strip() if p.is_file() and not p.is_symlink() else ""
+        except OSError:
+            return ""
+
+    def env_prefix(self):
+        """`OSS_AGENT=x OSS_AGENT_PIN=y ` for harnesses whose config is a command string."""
+        return " ".join(f"{k}={v}" for k, v in self.env().items() if k in ("OSS_AGENT", "OSS_AGENT_PIN")) + " "
+
     def env(self):
         e = {"OSS_AGENT": self.name}
+        if self.pin():
+            e["OSS_AGENT_PIN"] = self.pin()
         if os.environ.get("OSS_HOME"):
             e["OSS_HOME"] = str(paths.home())
         return e

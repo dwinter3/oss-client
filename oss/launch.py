@@ -6,12 +6,34 @@ import os, sys
 from . import paths
 
 
+def verify_identity(agent, pin, ad):
+    """Fail closed: the daemon must agree that this process is `agent` before its token file or inbox are used. A machine
+    that joined before pins existed (agent.json has no `pinned`) and carries no pin keeps working; the daemon still
+    refuses it if a second agent has since joined."""
+    if not pin and not ad.get("pinned"):
+        return
+    if not pin:
+        raise SystemExit(f"oss-shim: {agent} is pinned and this process carries no OSS_AGENT_PIN, so it is not that agent's session. "
+                         f"Start it with `oss run <harness> --agent {agent}`, or re-run `oss join --agent {agent}`")
+    from .daemonclient import ask
+    try:
+        r = ask(os.path.expanduser(ad["socket"]), {"op": "whoami", "agent": agent, "pin": pin}, timeout=10)
+    except OSError as e:
+        raise SystemExit(f"oss-shim: cannot confirm {agent}'s identity with the daemon ({e.strerror or e}); refusing to serve")
+    if not isinstance(r, dict) or not r.get("ok"):
+        raise SystemExit(f"oss-shim: {(r or {}).get('error', 'identity check failed') if isinstance(r, dict) else 'identity check failed'}")
+
+
 def resolve_env(agent):
     ad = paths.read_json(paths.agent_dir(agent) / "agent.json")
     if not ad:
         raise SystemExit(f"oss-shim: agent {agent!r} is not joined here (no {paths.agent_dir(agent) / 'agent.json'}); "
                          f"run: oss join --harness <h> --agent {agent}")
     env = {"AB_AGENT": agent, "AB_SOCKET": ad["socket"], "AB_BINDING_FILE": ad["token_file"]}
+    pin = os.environ.get("OSS_AGENT_PIN", "")   # from this process's environment ONLY, never looked up by agent name
+    verify_identity(agent, pin, ad)
+    if pin:
+        env["AB_AGENT_PIN"] = pin
     if ad.get("channel"):
         env["AB_CHANNEL_INBOX"] = ad["inbox"]
     return env, ad

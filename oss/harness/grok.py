@@ -33,7 +33,7 @@ def write(ctx):
 
 
 def monitor_command(ctx):
-    return f"OSS_AGENT={ctx.name} {ctx.shim} --monitor"
+    return f"{ctx.env_prefix()}{ctx.shim} --monitor"
 
 
 def verify(ctx):
