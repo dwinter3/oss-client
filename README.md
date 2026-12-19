@@ -192,7 +192,9 @@ tools/test.sh       the one way to run the tests
 
 `tools/test.sh` is the one way to run the tests, for developers, lanes and QA. It runs the suite on Python 3.13 where that interpreter is installed (the package installed with its dependencies into a repo-local `.venv`, then `python -m unittest discover -s tests`), so a failure there is a real failure, not an environment difference. System `python3` without `cryptography` fails `tests.test_store` at import; do not use it to judge the suite.
 
-CI tests Python 3.11, 3.12, 3.13 and 3.14 at the same time, each in its own tree; `oss/installer.py` keeps `PY = "3.13"` as the install interpreter.
+### How CI runs
+
+`ci/buildspec-ci.yml` calls `tools/ci-matrix.sh` once. That script runs `tools/test.sh` on Python 3.11, 3.12, 3.13 and 3.14 at the same time, each in its own tree, `HOME`, `TMPDIR` and `OSS_HOME`. Every version uses this script's leak gate: a `ResourceWarning` stops the build, names the version and prints that log's tail. A green build prints one summary line per version, with the test count and the wall time. `oss/installer.py` keeps `PY = "3.13"` as the install interpreter. A local `tools/test.sh` still uses one interpreter, 3.13.
 
 ```
 tools/test.sh                        # the whole suite

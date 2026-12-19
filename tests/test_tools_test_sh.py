@@ -53,8 +53,17 @@ class ToolsTestSh(unittest.TestCase):
         runtime = re.search(r"(?m)^\s*python:\s*(\d+\.\d+)\s*$", ci)
         self.assertIsNotNone(runtime, "runtime-versions must name the local default")
         self.assertEqual(runtime.group(1), "3.13")
-        self.assertIn(f"OSS_TEST_PYTHON:-{runtime.group(1)}", SCRIPT.read_text(),
+        script = SCRIPT.read_text()
+        self.assertIn(f"OSS_TEST_PYTHON:-{runtime.group(1)}", script,
                       "tools/test.sh must default to the runtime-versions Python minor")
+        # REF-CI-05: the buildspec calls the matrix directly, so test.sh has no CodeBuild coalesce shim.
+        self.assertNotIn("CODEBUILD_BUILD_ID", script)
+        self.assertNotIn("oss-ci-matrix.", script)
+        self.assertNotIn("OSS_CI_MATRIX_CHILD", script)
+        self.assertNotIn("OSS_CI_MATRIX_CHILD", matrix)
+        readme = (ROOT / "README.md").read_text()
+        self.assertIn("How CI runs", readme)
+        self.assertIn("tools/ci-matrix.sh", readme)
 
     def test_oss_test_cmd_replaces_the_venv_and_keeps_the_gate(self):
         """TOOL-CI-02: with OSS_TEST_CMD the script builds no venv, runs that command, and still fails on a ResourceWarning."""
