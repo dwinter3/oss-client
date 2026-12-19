@@ -262,6 +262,8 @@ class FilesTests(unittest.TestCase):
 class LaunchTests(Env):
     def test_shim_env_from_agent_file(self):
         self.join("claude", "t-sh", "--workspace", str(self.root / "ws2"))
+        os.environ["OSS_AGENT_PIN"] = (paths.agent_dir("t-sh") / "pin").read_text().strip()   # what the harness config carries
+        self.addCleanup(os.environ.pop, "OSS_AGENT_PIN", None)
         env, ad = launch.resolve_env("t-sh")
         self.assertEqual(env["AB_AGENT"], "t-sh")
         self.assertTrue(env["AB_BINDING_FILE"].endswith("agents/t-sh/token"))

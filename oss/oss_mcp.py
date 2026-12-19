@@ -584,12 +584,16 @@ def call_tool(name, args):
         token = binding_token()
         if not token:
             return True, "this session has no usable binding (missing or not owner-only), so it cannot use peer tools"
+        ident = {"agent": os.environ["AB_AGENT"]} if os.environ.get("AB_AGENT") else {}
+        if os.environ.get("AB_AGENT_PIN"):
+            ident["pin"] = os.environ["AB_AGENT_PIN"]
         if name == "oss_peer_send":
             req = {"op": "peer_send", "token": token, "to": str(args.get("to", "")), "message": str(args.get("message", ""))}
             if args.get("send_id"):
                 req["send_id"] = str(args["send_id"])
         else:
             req = {"op": "peer_reply", "token": token, "id": str(args.get("id", "")), "message": str(args.get("message", ""))}
+        req.update(ident)
         try:
             out = daemon_call(req)
         except OSError as e:
@@ -606,6 +610,10 @@ def call_tool(name, args):
         req = {"op": "send", "from": agent, "to": str(args.get("to", "")), "message": str(args.get("message", ""))}
     else:
         req = {"op": "reply", "id": str(args.get("id", "")), "message": str(args.get("message", ""))}
+        if os.environ.get("AB_AGENT"):
+            req["agent"] = os.environ["AB_AGENT"]
+    if os.environ.get("AB_AGENT_PIN"):
+        req["pin"] = os.environ["AB_AGENT_PIN"]
     try:
         out = daemon_call(req)
     except OSError as e:

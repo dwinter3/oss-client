@@ -180,7 +180,9 @@ def cmd_join(a):
             b = bridged.bind_agent(cfg_path, name, str(token_file))
             bound_now = True
             say(f"  bound generation {b['generation']}")
-        ad = {"name": name, "harness": a.harness, "scope": scope, "workspace": str(workspace), "session": a.session,
+        bridged.ensure_pin(cfg_path, name, adir / "pin")   # SEC-AGENT-PIN: hash in the daemon's ledger, pin in this agent's own config
+        say("  identity pin: set (only this agent's harness config carries it)")
+        ad = {"name": name, "harness": a.harness, "scope": scope, "pinned": True, "workspace": str(workspace), "session": a.session,
               "adapter": spec, "channel": mod.WAKE in ("channel", "monitor"), "inbox": ctx.inbox, "socket": sock,
               "token_file": str(token_file), "daemon_config": str(cfg_path), "dropin": str(dropin),
               "user_home": str(ctx.user_home), "version": __version__, "joined": time.time()}
@@ -539,6 +541,10 @@ def cmd_run(a):
     if ad["harness"] != a.harness:
         die(2, f"oss: {a.agent} is joined as {ad['harness']}, not {a.harness}")
     env = dict(os.environ, OSS_AGENT=a.agent)
+    env.pop("OSS_AGENT_PIN", None)   # never inherit another agent's pin from the calling shell
+    pin = ctx_from(ad).pin()
+    if pin:
+        env["OSS_AGENT_PIN"] = pin
     if os.environ.get("OSS_HOME"):
         env["OSS_HOME"] = os.environ["OSS_HOME"]
     if a.harness == "claude":

@@ -1085,6 +1085,11 @@ class Ledger:
         self.path = path
         self.db = sqlite3.connect(str(path), isolation_level=None, check_same_thread=not shared)
         self.db.execute("PRAGMA journal_mode=WAL")
+        for suffix in ("", "-wal", "-shm"):   # the ledger holds token and pin hashes: owner-only, whatever the umask was
+            try:
+                os.chmod(str(path) + suffix, 0o600)
+            except OSError:
+                pass
         self.db.execute("""CREATE TABLE IF NOT EXISTS deliveries (
             id TEXT PRIMARY KEY, agent_id TEXT, state TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0,
             adapter TEXT, updated REAL NOT NULL)""")
@@ -1103,6 +1108,8 @@ class Ledger:
         self.db.execute("""CREATE TABLE IF NOT EXISTS bindings (
             name TEXT PRIMARY KEY, agent_id TEXT NOT NULL, generation INTEGER NOT NULL,
             token_hash TEXT UNIQUE NOT NULL, created REAL NOT NULL)""")
+        # SEC-AGENT-PIN: only the sha256 of each agent's identity pin lives here (daemon-owned, this file is 0600)
+        self.db.execute("CREATE TABLE IF NOT EXISTS agent_pins (name TEXT PRIMARY KEY, pin_hash TEXT NOT NULL, created REAL NOT NULL)")
         self.db.execute("""CREATE TABLE IF NOT EXISTS peer_out (
             id TEXT PRIMARY KEY, body TEXT NOT NULL, from_name TEXT NOT NULL, generation INTEGER NOT NULL,
             state TEXT NOT NULL DEFAULT 'pending', reason TEXT, tries INTEGER NOT NULL DEFAULT 0,
@@ -1214,6 +1221,33 @@ class Ledger:
         """Revoke without forgetting the generation, so a later bind can never reuse an earlier one."""
         import secrets
         self.db.execute("UPDATE bindings SET token_hash=? WHERE name=?", ("revoked:" + secrets.token_hex(16), name))
+        self.drop_pin(name)
+
+    # ---- identity pins (SEC-AGENT-PIN) ----
+    def set_pin(self, name):
+        """Mint a fresh identity pin for an agent, store only its hash, and return the pin (the caller delivers it to that
+        agent's harness config and nowhere else). Replaces any earlier pin."""
+        import secrets
+        pin = secrets.token_urlsafe(32)
+        self.db.execute("INSERT INTO agent_pins(name, pin_hash, created) VALUES(?,?,?) ON CONFLICT(name) DO UPDATE SET "
+                        "pin_hash=excluded.pin_hash, created=excluded.created",
+                        (name, hashlib.sha256(pin.encode()).hexdigest(), time.time()))
+        return pin
+
+    def drop_pin(self, name):
+        self.db.execute("DELETE FROM agent_pins WHERE name=?", (name,))
+
+    def pin_status(self, name, pin):
+        """"none" (never pinned), "corrupt" (a row that is not a sha256), "no-pin" (pinned, caller sent none),
+        "mismatch" or "ok"."""
+        r = self.db.execute("SELECT pin_hash FROM agent_pins WHERE name=?", (name,)).fetchone()
+        if r is None:
+            return "none"
+        if not isinstance(r[0], str) or not re.fullmatch(r"[0-9a-f]{64}", r[0]):
+            return "corrupt"
+        if not isinstance(pin, str) or not pin:
+            return "no-pin"
+        return "ok" if hmac.compare_digest(r[0], hashlib.sha256(pin.encode()).hexdigest()) else "mismatch"
 
     def bound(self, token):
         if not isinstance(token, str) or not token:
@@ -1785,6 +1819,8 @@ class Daemon:
         self.reload_source = None                # callable -> (specs, drop-in names); set by main()
         self.dropins = set()                     # names that came from agents.d (the only ones reload may remove)
         self.reload_lock = threading.Lock()
+        self.pins_required = True                # SEC-AGENT-PIN: "agent_pins": "off" in bridged.json restores the old trust-the-caller socket
+        self._unpinned_logged = set()
         self.notify_agents = set(filter(None, os.environ.get("OSS_NOTIFY_AGENTS", "bt-bridge-lead").split(","))) \
             if sys.platform == "darwin" else set()
         self.notifier = Notifier()
@@ -1931,6 +1967,56 @@ class Daemon:
         if row["state"] in ("rejected", "denied"):
             raise ValueError(f"peer message {row['state']}: {row['reason'] or 'refused'}")
         return body["id"], row["state"]
+
+    def _pin_gate(self, name, pin, op):
+        """The one policy. A pinned agent is served only with its own pin. An agent with no pin row (hand-wired in bridged.json, or
+        joined before pins existed) is served as before and logged once; `oss join` pins it. A pin presented for an agent the
+        daemon has no row for means the daemon's state was lost: refuse. Nothing here ever falls back to an env value."""
+        def refuse(code, text):
+            log("agent-pin-refused", op=str(op)[:24], agent=str(name)[:64], reason=code)
+            raise ValueError(f"identity check failed: {text}")
+        if not self.pins_required:
+            return name
+        with self.lock:
+            st = self.replies.pin_status(name, pin)
+        if st == "ok":
+            return name
+        hint = f"re-run `oss join --agent {name}` to mint a new pin"
+        if st == "none":
+            if pin:
+                refuse("pin-state-missing", f"the daemon has no pin recorded for {name!r} (its state was reset); {hint}")
+            if name not in self._unpinned_logged:
+                self._unpinned_logged.add(name)
+                log("agent-unpinned", agent=str(name)[:64], hint="run oss join to pin it")
+            return name
+        if st == "corrupt":
+            refuse("pin-state-corrupt", f"the pin state for {name!r} is unreadable; {hint}")
+        if st == "no-pin":
+            refuse("no-pin-presented", f"{name!r} is pinned and this caller presented no pin, so it is not that agent's session; {hint}")
+        refuse("pin-mismatch", f"the pin presented does not belong to {name!r}; this is not that agent's session; {hint}")
+
+    def authorize(self, req):
+        """SEC-AGENT-PIN: which agent is really calling, or ValueError. Every identity-bearing socket op passes through here.
+        The caller's claim (`from`, `agent`, or the owner of its token) must come with that agent's pin, which only the agent's own
+        harness config holds; the daemon compares its hash with the one `oss join` stored. A claim never falls back to an env value
+        or to another agent, and a refusal is logged without any token or pin material. Returns the verified name, or None for a
+        reply that names no agent (accept_reply then pins against the message's recipient)."""
+        op = req.get("op")
+        claimed = req.get("from") if op == "send" else req.get("agent")
+        if claimed is not None and not isinstance(claimed, str):
+            raise ValueError("agent must be a string")
+        if op in PEER_OPS:
+            with self.lock:
+                s = self.replies.bound(req.get("token"))
+            if not s:
+                return claimed   # no such binding: the op itself refuses it
+            if claimed and claimed != s["name"]:
+                log("agent-pin-refused", op=str(op)[:24], agent=claimed[:64], reason="token-agent-mismatch")
+                raise ValueError(f"identity check failed: this session's token does not belong to {claimed!r}")
+            claimed = s["name"]
+        if not claimed:
+            return None
+        return self._pin_gate(claimed, req.get("pin"), op)
 
     def peer_send(self, token, to, message, send_id=None):
         """A bound session starts a peer conversation. The sender is the binding, never an argument."""
@@ -2166,8 +2252,9 @@ class Daemon:
             self.api.presence(agents)
         return agents
 
-    def accept_reply(self, in_reply_to, message):
-        """A local harness replies to a message this daemon delivered. Returns (hub_seq, state)."""
+    def accept_reply(self, in_reply_to, message, agent=None, pin=None):
+        """A local harness replies to a message this daemon delivered. Returns (hub_seq, state). With `agent` (the verified
+        caller) the message must have been delivered to that agent: one agent cannot answer another's mail."""
         message = str(message)
         if not message.strip() or len(message) > REPLY_MAX:
             raise ValueError(f"reply must be 1 to {REPLY_MAX} characters")
@@ -2178,6 +2265,12 @@ class Daemon:
         m = self.api.get_message(in_reply_to)
         if not m or m.get("route") != "daemon" or str(m.get("agent_id")) not in self.adapters:
             raise ValueError("not a message for an agent on this daemon")
+        owner = self.names.get(str(m.get("agent_id")))
+        if agent is not None and owner != agent:
+            log("agent-pin-refused", op="reply", agent=str(agent)[:64], reason="not-recipient")
+            raise ValueError("identity check failed: that message was not delivered to this agent")
+        if agent is None and owner:
+            self._pin_gate(owner, pin, "reply")   # no claim: the message's own recipient must be the one answering
         if m.get("from_kind") == "agent":
             raise ValueError("peer messages cannot use the bot reply path")
         sender = str(m.get("from") or "")
@@ -2543,6 +2636,7 @@ class Daemon:
 
 
 PEER_OPS = ("peer_send", "peer_reply", "peer_status")
+IDENTITY_OPS = ("send", "reply", "whoami") + PEER_OPS   # every op that acts as an agent: checked by Daemon.authorize
 ADMIN_OPS = ("hello", "reload", "status")   # owner-only socket: the operator's machine, not a bound session
 PROTO = 1                                   # wire protocol integer; bumped only for incompatible socket changes
 
@@ -2656,10 +2750,14 @@ def serve_socket(daemon, path):
                 if not isinstance(req, dict):
                     raise ValueError("request must be an object")
                 op = req.get("op")
+                who = daemon.authorize(req) if op in IDENTITY_OPS else None
+                if op == "whoami":
+                    answer(conn, {"ok": True, "agent": who}, op)
+                    return
                 if op == "reply":
-                    seq, state = daemon.accept_reply(str(req["id"]), req["message"])
+                    seq, state = daemon.accept_reply(str(req["id"]), req["message"], agent=who, pin=req.get("pin"))
                 elif op == "send":
-                    seq, state = daemon.send_as(req["from"], req["to"], req["message"], req.get("send_id"))
+                    seq, state = daemon.send_as(who, req["to"], req["message"], req.get("send_id"))
                 elif op in PEER_OPS:
                     answer(conn, peer_op(daemon, req), op)
                     return
@@ -2724,11 +2822,13 @@ def serve_spool(daemon, path, interval=1.0, once=False):
                     raise ValueError("request too large or not a regular file")
                 req = json.loads(f.read_text())
                 if isinstance(req, dict) and req.get("op") in PEER_OPS:
+                    daemon.authorize(req)
                     res = peer_op(daemon, req)
                 elif not isinstance(req, dict) or req.get("op") != "reply":
                     raise ValueError("unsupported op")
                 else:
-                    seq, state = daemon.accept_reply(str(req["id"]), req["message"])
+                    who = daemon.authorize(req)
+                    seq, state = daemon.accept_reply(str(req["id"]), req["message"], agent=who, pin=req.get("pin"))
                     res = {"ok": True, "hub_seq": seq, "state": state}
             except (ValueError, KeyError, TypeError, AttributeError) as e:
                 res = {"ok": False, "error": str(e)}
@@ -2825,6 +2925,29 @@ def load_agents(cfg_path):
     return specs, dropins
 
 
+def ensure_pin(cfg_path, name, pin_file):
+    """Mint or reuse the agent's identity pin (SEC-AGENT-PIN). The hash goes into the daemon's ledger; the pin itself goes to
+    `pin_file` (owner-only) for the operator's launcher and the agent's own harness config, and is returned for that. An existing
+    pin file that still matches the ledger is kept, so a re-join does not invalidate a running session."""
+    cfg = json.loads(Path(cfg_path).read_text())
+    pin_file = Path(pin_file)
+    with Ledger(Path(os.path.expanduser(cfg.get("ledger", "~/.grok-bridge/bridged.db")))) as ledger:
+        try:
+            have = pin_file.read_text().strip() if pin_file.is_file() and not pin_file.is_symlink() else ""
+        except OSError:
+            have = ""
+        if have and ledger.pin_status(name, have) == "ok":
+            return have
+        pin = ledger.set_pin(name)
+    path, tmp = stage_token(pin_file, pin)
+    try:
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+    return pin
+
+
 def bind_agent(cfg_path, name, out=None):
     """Bind (or rebind) one local session. Offline: it uses the agent ID the running daemon registered, and
     fences out every earlier binding of that agent. Returns {bound, agent_id, generation, token_file}."""
@@ -2882,6 +3005,9 @@ def main(argv=None):
     d = Daemon(Sqs(cfg["queue_url"], cfg.get("region", "us-east-1"), creds), api,
                ledger, adapters, cfg["tenant"], reply_cmd=cfg.get("reply_command"), names=names,
                peer_enabled=cfg.get("peer") is True, peers=cfg.get("peers"))
+    d.pins_required = cfg.get("agent_pins", "on") != "off"
+    if not d.pins_required:
+        log("agent-pins-off", warning="any local process can act as any agent on this socket")
     d.specs = dict(specs)
     d.dropins = set(dropins)
     d.reload_source = lambda: load_agents(cfg_path)

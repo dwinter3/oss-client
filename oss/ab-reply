@@ -52,10 +52,14 @@ def main():
             return 2
         text = " ".join(sys.argv[4:]) if len(sys.argv) > 4 else sys.stdin.read()
         req = {"op": "send", "from": sys.argv[2], "to": sys.argv[3], "message": text}
+        if os.environ.get("AB_AGENT_PIN") or os.environ.get("OSS_AGENT_PIN"):
+            req["pin"] = os.environ.get("AB_AGENT_PIN") or os.environ.get("OSS_AGENT_PIN")
     else:
         msg_id = sys.argv[1]
         text = " ".join(sys.argv[2:]) if len(sys.argv) > 2 else sys.stdin.read()
         req = {"op": "reply", "id": msg_id, "message": text}
+        if os.environ.get("AB_AGENT_PIN") or os.environ.get("OSS_AGENT_PIN"):   # the daemon checks it against the message's recipient
+            req["pin"] = os.environ.get("AB_AGENT_PIN") or os.environ.get("OSS_AGENT_PIN")
     path = os.path.expanduser(os.environ.get("AB_SOCKET", "~/.grok-bridge/run/bridge.sock"))
     try:
         out = via_socket(path, req)
