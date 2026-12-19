@@ -3,8 +3,8 @@
 The MAC bytes are the SEC-INBOX-HMAC array. Do not reorder the fields or change the separators: already-signed
 inboxes verify against these exact bytes. Call sites keep their old names; this module is the only copy of the logic.
 
-A new legacy slot is [inode, size, digest]. An old slot is [inode, size]: it still loads, and a missing digest is
-never a content match, so a same-length rewrite of that prefix is not detected. The allowance holds only while
+A new legacy slot is [inode, size, digest]. An old slot is [inode, size]: it still loads with no content check, and the key's owner
+upgrades it in place at its first look (upgrade_legacy); a process that does not own the key leaves it as it is. The allowance holds only while
 that inode is unchanged and the file has not been observed shorter than the recorded size. A shrink below the
 recorded size, a shrink below the reader's cursor, or a new inode removes that role from the key file. The rewrite
 is atomic, mode 0600, O_NOFOLLOW, and copies the key hex unchanged. A digest mismatch leaves the slot in place.
@@ -109,67 +109,134 @@ def legacy_slot(path):
     return [st.st_ino, st.st_size, digest_prefix(path, st.st_size)]
 
 
-def digest_prefix(path, size):
-    """Digest of the first `size` bytes. The whole span when it is small, else a framed head and tail."""
+def _digest_fh(fh, size):
+    """Digest of the first `size` bytes, read through one open file. The whole span when it is small, else a framed head and tail."""
     size = int(size)
-    with open(path, "rb") as fh:
-        if size <= _WHOLE:
-            return hashlib.sha256(fh.read(size)).hexdigest()
-        head = fh.read(_EDGE)
-        fh.seek(max(size - _EDGE, 0))
-        tail = fh.read(_EDGE)
+    fh.seek(0)
+    if size <= _WHOLE:
+        return hashlib.sha256(fh.read(size)).hexdigest()
+    head = fh.read(_EDGE)
+    fh.seek(max(size - _EDGE, 0))
+    tail = fh.read(_EDGE)
     return hashlib.sha256(b"e" + size.to_bytes(8, "big") + head + tail).hexdigest()
 
 
-def drop_legacy(key_path, role):
-    """Remove one role from the key file's legacy object. The key hex is copied unchanged."""
-    key_path = os.path.expanduser(str(key_path))
-    try:
-        st = os.lstat(key_path)
-    except OSError:
-        return
-    if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o077:
-        return
+def digest_prefix(path, size):
+    with open(path, "rb") as fh:
+        return _digest_fh(fh, size)
+
+
+# Set by the caller (bridged.py, oss_mcp.py) to its own logger, looked up at call time. Never given a key, a path or record text.
+on_event = None
+
+
+def _say(event, **kw):
+    if on_event:
+        on_event(event, **kw)
+
+
+def _edit(key_path, fn):
+    """Atomically rewrite the key file's JSON with fn(doc) -> bool (True: doc was changed). True when the file was rewritten. Only the key's
+    owner can: a loose, foreign or symlinked file is left alone. The rewrite holds an exclusive lock and re-checks that the locked file is still
+    the one at the path, so two readers editing at once cannot bring a change back from a stale copy. The key hex is never touched."""
     import fcntl
-    fd = os.open(key_path, os.O_RDWR | os.O_NOFOLLOW)
-    tmp = None
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
-        raw = b""
-        while True:
-            chunk = os.read(fd, 65536)
-            if not chunk:
-                break
-            raw += chunk
+    key_path = os.path.expanduser(str(key_path))
+    for _attempt in range(4):
         try:
-            doc = json.loads(raw.decode())
-        except (ValueError, UnicodeError):
-            return
-        legacy = doc.get("legacy") if isinstance(doc.get("legacy"), dict) else None
-        if not legacy or role not in legacy:
-            return
-        key_hex = doc.get("key")
-        legacy.pop(role, None)
-        doc["legacy"] = legacy
-        if doc.get("key") != key_hex:
-            return
-        body = json.dumps(doc).encode()
-        tmp = f"{key_path}.{os.getpid()}.{os.urandom(4).hex()}.tmp"
-        out = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+            st = os.lstat(key_path)
+        except OSError:
+            return False
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o077:
+            return False
         try:
-            os.write(out, body)
-            os.fsync(out)
-        finally:
-            os.close(out)
-        os.replace(tmp, key_path)
+            fd = os.open(key_path, os.O_RDWR | os.O_NOFOLLOW)
+        except OSError:
+            return False
         tmp = None
-    finally:
-        if tmp:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX)
             try:
-                os.unlink(tmp)
+                if os.lstat(key_path).st_ino != os.fstat(fd).st_ino:
+                    continue                      # replaced while we waited for the lock: look again
             except OSError:
-                pass
-        os.close(fd)
+                return False
+            raw = b""
+            while True:
+                chunk = os.read(fd, 65536)
+                if not chunk:
+                    break
+                raw += chunk
+            try:
+                doc = json.loads(raw.decode())
+            except (ValueError, UnicodeError):
+                return False
+            if not isinstance(doc, dict):
+                return False
+            key_hex = doc.get("key")
+            if not fn(doc) or doc.get("key") != key_hex:
+                return False
+            tmp = f"{key_path}.{os.getpid()}.{os.urandom(4).hex()}.tmp"
+            out = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+            try:
+                os.write(out, json.dumps(doc).encode())
+                os.fsync(out)
+            finally:
+                os.close(out)
+            os.replace(tmp, key_path)
+            tmp = None
+            return True
+        finally:
+            if tmp:
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
+            os.close(fd)
+    return False
+
+
+def drop_legacy(key_path, role):
+    """Remove one role from the key file's legacy object (revocation). The key hex is copied unchanged."""
+    def fn(doc):
+        legacy = doc.get("legacy")
+        if not isinstance(legacy, dict) or role not in legacy:
+            return False
+        legacy.pop(role, None)
+        return True
+    _edit(key_path, fn)
+
+
+def upgrade_legacy(key_path, legacy, role, path):
+    """SEC-INBOX-KEY-MIGRATE-02: a historical [inode, size] slot becomes [inode, size, digest of those bytes]. Trust step: the bytes present at
+    the first look after the upgrade are blessed (the same trust the two-item slot already gave); after it the content is locked. Only in a
+    process that owns the key (a non-owner leaves the slot alone), only when this is still that inode and the file is not shorter. The prefix
+    is read through one open descriptor, under the key-file lock, and the slot on disk is checked again, so two readers upgrade once."""
+    seen = []
+
+    def fn(doc):
+        lg = doc.get("legacy")
+        slot = lg.get(role) if isinstance(lg, dict) else None
+        seen.append(slot)
+        if not (isinstance(slot, list) and len(slot) == 2):
+            return False
+        try:
+            rec_ino, rec_size = int(slot[0]), int(slot[1])
+            with open(path, "rb") as fh:
+                st = os.fstat(fh.fileno())
+                if st.st_ino != rec_ino or st.st_size < rec_size:
+                    return False
+                digest = _digest_fh(fh, rec_size)
+        except (OSError, TypeError, ValueError):
+            return False
+        lg[role] = [rec_ino, rec_size, digest]
+        seen[-1] = lg[role]
+        return True
+
+    if _edit(key_path, fn):
+        legacy[role] = seen[-1]
+        _say("inbox-key-legacy-upgraded", role=role)
+    elif seen and isinstance(seen[-1], list) and len(seen[-1]) == 3:
+        legacy[role] = seen[-1]                  # another reader already upgraded it: use its digest now
 
 
 def note_cursor(key_path, role, saved_ino, saved_pos, file_ino, file_size):
@@ -180,8 +247,9 @@ def note_cursor(key_path, role, saved_ino, saved_pos, file_ino, file_size):
         drop_legacy(key_path, role)
 
 
-def observe(key_path, legacy, role, ino, file_size):
-    """Drop the role when this file is a different inode or shorter than the recorded legacy size."""
+def observe(key_path, legacy, role, ino, file_size, path=None):
+    """Drop the role when this file is a different inode or shorter than the recorded legacy size. Otherwise, with `path`, upgrade an old
+    two-item slot (see upgrade_legacy)."""
     if not isinstance(legacy, dict):
         return
     slot = legacy.get(role)
@@ -195,11 +263,13 @@ def observe(key_path, legacy, role, ino, file_size):
     if ino != rec_ino or int(file_size) < rec_size:
         legacy.pop(role, None)
         drop_legacy(key_path, role)
+    elif len(slot) == 2 and path is not None:
+        upgrade_legacy(key_path, legacy, role, path)
 
 
 def legacy_allows(key_path, legacy, role, ino, file_size, end, path):
     """True when an unsigned record ending at `end` is still inside this role's allowance."""
-    observe(key_path, legacy, role, ino, file_size)
+    observe(key_path, legacy, role, ino, file_size, path)
     if not isinstance(legacy, dict):
         return False
     slot = legacy.get(role)
@@ -263,7 +333,7 @@ def reject_reason(key, legacy, role, expect_to, rec, ino, end, path=None, file_s
     the recorded size or a new inode removes that role. An empty digest is not a match. An old two-item slot still
     loads and has no content check."""
     if path is not None and file_size is not None and key_path is not None:
-        observe(key_path, legacy, role, ino, file_size)
+        observe(key_path, legacy, role, ino, file_size, path)
     if not isinstance(rec, dict):
         return "malformed"
     if "mac" in rec:

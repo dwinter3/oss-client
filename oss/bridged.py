@@ -1476,6 +1476,7 @@ except ImportError:
         import inbox_sig as _sig
     except ImportError:
         import oss.inbox_sig as _sig
+_sig.on_event = lambda event, **kw: log(event, **kw)   # resolved at call time, so a test that replaces log still sees it
 
 INBOX_MAC_LABEL = _sig.INBOX_MAC_LABEL
 InboxKeyError = _sig.InboxKeyError
@@ -1647,7 +1648,7 @@ class ClaudeChannel:
         role = "pull" if Path(path) == self.pull_inbox else "inbox"
         key_path = inbox_key_path(self.inbox)
         if k is not None:
-            _sig.observe(key_path, k["legacy"], role, ino, file_size)
+            _sig.observe(key_path, k["legacy"], role, ino, file_size, path)
         off = 0
         while b"\n" in data:
             line, data = data.split(b"\n", 1)
