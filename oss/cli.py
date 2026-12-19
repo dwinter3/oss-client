@@ -1099,8 +1099,11 @@ def main(argv=None):
     sub = p.add_subparsers(dest="cmd", required=True)
     hp = sub.add_parser("help", help="help topics: `oss help messaging` says where send, reply, inbox, search and the rest live")
     hp.add_argument("topic", nargs="?", type=_help_topic_type(sub.choices),
-                    metavar="{" + ",".join(sorted(helptopics.TOPICS)) + "}", help="messaging")
+                    metavar="{" + ",".join(sorted(helptopics.TOPICS)) + "}", help="messaging, wake, identity")
     hp.set_defaults(fn=cmd_help)
+    for topic in ("wake", "identity"):   # not commands: a guess at one prints the help topic instead of an invalid-choice error
+        tp = sub.add_parser(topic)   # no help=: argparse then leaves it out of the command list
+        tp.set_defaults(fn=cmd_help, topic=topic)
     j = sub.add_parser("join", help="register or bind an agent and wire a harness to the OSS mailbox")
     join_harnesses = sorted(registry())
     j.add_argument("--harness", required=True, action=_SingleValueAction, choices=join_harnesses,
