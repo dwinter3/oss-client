@@ -38,7 +38,8 @@ def source_checkout():
             return None
         except ValueError:
             pass
-    if any((d / ".git").exists() for d in (pkg.parent, *pkg.parent.parents)):
+    root = pkg.parent   # the oss-client repo root holds oss/ directly; a .git higher up (a dotfiles repo in ~) does not count
+    if (root / ".git").exists() and (root / "pyproject.toml").is_file():
         return pkg
     try:
         from importlib import metadata

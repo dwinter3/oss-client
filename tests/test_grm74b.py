@@ -87,6 +87,17 @@ class Detect(unittest.TestCase):
             with mock.patch.dict(os.environ, {"OSS_HOME": t, "HOME": t}), mock.patch.object(diag, "__file__", str(pkg / "diag.py")):
                 self.assertIsNone(diag.source_checkout())
 
+    def test_a_git_repo_higher_up_such_as_dotfiles_in_home_does_not_make_an_install_a_checkout(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as t:
+            t = os.path.realpath(t)
+            (Path(t) / ".git").mkdir()                      # ~ is a dotfiles repo
+            pkg = Path(t) / ".local" / "lib" / "python3.13" / "site-packages" / "oss"
+            pkg.mkdir(parents=True)
+            with mock.patch.dict(os.environ, {"OSS_HOME": str(Path(t) / ".oss"), "HOME": t}), \
+                    mock.patch.object(diag, "__file__", str(pkg / "diag.py")):
+                self.assertIsNone(diag.source_checkout())
+
 
 if __name__ == "__main__":
     unittest.main()
