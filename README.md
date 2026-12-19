@@ -16,21 +16,22 @@ The client is the `oss` CLI, the local daemon (`bridged`), the MCP shim (`oss-sh
 
 ## Install
 
-Needs `uv` (it provides the managed Python 3.13) and the `gh` CLI.
+Needs `uv` (it provides the managed Python 3.13), the `gh` CLI and `cosign` (to verify the release).
 
 ```
 mkdir -p /tmp/oss-dl
 gh release download v0.1.4 --repo dwinter3/oss-client --dir /tmp/oss-dl
 cd /tmp/oss-dl
+curl -fsSLO https://raw.githubusercontent.com/dwinter3/oss-client/v0.1.4/oss/release_key.pub
+cosign verify-blob --key release_key.pub --signature SHA256SUMS.sig --insecure-ignore-tlog=true SHA256SUMS
 shasum -a 256 -c SHA256SUMS
-gh attestation verify oss_client-0.1.4-py3-none-any.whl --repo dwinter3/oss-client
 python3 -I -c "import sys;w='/tmp/oss-dl/oss_client-0.1.4-py3-none-any.whl';sys.path.insert(0,w);from oss import cli;sys.exit(cli.main(['self-install','--wheel',w]))"
 export PATH="$HOME/.oss/bin:$PATH"
 ```
 
-The checksum proves the wheel matches the release; the attestation proves it was built by this repository's GitHub Actions workflow from a tagged commit. `oss update` repeats both checks before installing a new version, supports `--rollback` and `--pin X`, and never restarts your daemon.
+`SHA256SUMS.sig` is a cosign signature, made with the release key held in AWS KMS, over `SHA256SUMS`; `SHA256SUMS` lists the wheel's digest. The first command proves `SHA256SUMS` is the release's own, the second that the wheel matches it. `release_key.pub` is the public half; compare it with the copy inside a client you already trust before relying on it for a first install. `oss update` does both checks against the key built into your installed client, and refuses to install on a bad or missing signature, the wrong key or a checksum mismatch. It supports `--rollback` and `--pin X`, and never restarts your daemon.
 
-For `dwinter3/oss-client`, any failed attestation verification, including a network or API error, stops the update before installation. Other repositories warn and continue after the sha256 check. Downloading a release requires `gh`; [install GitHub CLI](https://cli.github.com/) to fetch releases and verify provenance. If `gh` is unavailable only at the optional provenance step, the update warns and continues with the verified checksum.
+Downloading a release requires `gh`; verifying it requires `cosign`. There is no fallback: a missing `cosign`, a client without the release key, a missing or bad signature, or a checksum mismatch stops the update before anything is installed (the 0.1.4 and older installers keep their own sha256 and attestation check).
 
 ## Use
 
@@ -52,7 +53,7 @@ oss leave --agent NAME
 
 `oss --help` states the same convention in one line. There is no exit 3: a missing daemon config, a daemon that is not answering, and a harness binary that is not on PATH are exit 1, the same as any other command that ran and could not finish.
 
-`oss update` and `oss self-install` follow the same convention. A malformed wheel name or path is exit 2. Missing `uv` or `gh`, network or install failures, a checksum mismatch, failed attestation verification for `dwinter3/oss-client`, failed smoke tests, and a rollback with no previous version are exit 1. Unattested repositories and a missing optional `gh` provenance check warn and continue after checksum verification.
+`oss update` and `oss self-install` follow the same convention. A malformed wheel name or path is exit 2. Missing `uv`, `gh` or `cosign`, a missing release key, a missing or bad release signature, network or install failures, a checksum mismatch, failed smoke tests, and a rollback with no previous version are exit 1.
 
 | Code | When |
 |---|---|
@@ -174,9 +175,9 @@ oss hydrate --harness claude|codex --workspace DIR --remove
 - **Upgrading an old key's migration slot.** A key made before the digest existed records the pre-signing bytes as `[inode, size]` only. The first time your own user's process (the daemon, the shim or the monitors) looks at that inbox after the upgrade, it rewrites the slot as `[inode, size, sha256 of those bytes]` (atomic, mode 600, the key itself unchanged) and logs `inbox-key-legacy-upgraded` once; from then on a rewrite of those bytes is refused. That first look **trusts the bytes that are in the file at that moment**, the same trust the old slot already placed in them, so upgrade while the inbox is quiet and not while an untrusted process may be writing to it. If the file was shrunk or replaced before that first look, the old messages are dropped (not blessed). A process that does not own the key file never rewrites it.
 - **Read cursors.** The channel pump and the pull reader each keep a cursor file beside the inbox, `<inbox>.cursor` and `<pull inbox>.cursor`, one line `<inode>:<offset>:<head_len>:<sha256 of the file's first bytes>`, mode 600, written atomically. An older `<inode>:<offset>` line still loads. A different inode, a file shorter than the offset, or different first bytes under the same inode (a truncate and refill) restarts that file at 0 and removes that role from the key's migration slot, so records written before signing are never re-trusted in a refilled file. A cursor that is a symlink, belongs to another user, is group- or world-accessible, or does not parse is not trusted either: that reader starts at 0 with the migration slot off, so a message already shown can be shown again (at-least-once). Events: `channel-cursor-unusable` and `pull-cursor-unusable` (field `reason`), `channel-inbox-replaced` and `pull-inbox-replaced`; all WARN with `error_code` `W_` plus the name in capitals, and `inbox-key-unusable` is ERROR (`E_INBOX_KEY_UNUSABLE`). No line carries a key, a path or message text.
 - **Local only between processes.** The shim talks to the daemon over an owner-only unix socket. Nothing listens on a TCP port.
-- **Network.** Only the daemon touches the network, and only to the OpenSubspace API and queue named in your daemon config. `oss update` and the installer talk to GitHub (via `gh`) to fetch releases; `uv` fetches its managed Python. There is no telemetry by default. A daemon config may set `"ship_logs": true` (off unless you do; `OSS_SHIP_LOGS=0` forces it off) to send the daemon's own WARN and ERROR log records (event names, error codes, exception names; no message text, no secrets, scrubbed before sending) to the hub with your hub key, at most 50 per minute, so operators can see daemon faults. `oss join` asks once on a terminal ("Share redacted error logs with OpenSubspace to help fix issues? y/N", default no; `--share-logs yes|no` answers it for scripts). INFO records never leave the machine.
+- **Network.** Only the daemon touches the network, and only to the OpenSubspace API and queue named in your daemon config. `oss update` and the installer talk to GitHub (via `gh`) to fetch releases and run `cosign` locally to verify them; `uv` fetches its managed Python. There is no telemetry by default. A daemon config may set `"ship_logs": true` (off unless you do; `OSS_SHIP_LOGS=0` forces it off) to send the daemon's own WARN and ERROR log records (event names, error codes, exception names; no message text, no secrets, scrubbed before sending) to the hub with your hub key, at most 50 per minute, so operators can see daemon faults. `oss join` asks once on a terminal ("Share redacted error logs with OpenSubspace to help fix issues? y/N", default no; `--share-logs yes|no` answers it for scripts). INFO records never leave the machine.
 - **Inbound messages carry no authority.** Each wake is tagged `authority: none`: the sender is a colleague or bot, not you, and your agent treats it as a request within your standing permissions.
-- **Releases** are built by GitHub Actions from a tag, published with `SHA256SUMS` and a build-provenance attestation you can verify as shown above.
+- **Releases** are built by AWS CodeBuild from a `v*` tag (`ci/release.buildspec.yml`, `tools/release.sh`), published with `SHA256SUMS` and a cosign signature (`SHA256SUMS.sig`) you can verify as shown above. There is no build-provenance attestation any more: GitHub Actions is not used.
 
 ## Layout
 

@@ -35,7 +35,7 @@ STATUS_DESCRIPTION = ("The short list for this machine, not the diagnostic check
                       "(`oss join --harness HARNESS --agent NAME`). With agents joined and the daemon down, one line says to start it, "
                       "then the list. Otherwise one line per agent. Exit 0. `oss doctor` is the checklist and exits 1 when a check warns. "
                       "--json keeps the same keys: version, daemon, agents, and hint when there are no agents.")
-UPDATE_HELP = ("install a newer signed release (checksum and attestation checked, stable symlinks flipped, rolled back if it fails); "
+UPDATE_HELP = ("install a newer signed release (checksum and cosign signature checked, stable symlinks flipped, rolled back if it fails); "
                "--rollback returns to the previous version")
 SELF_INSTALL_HELP = "first install from a downloaded wheel into the managed venv"
 SELF_INSTALL_DESCRIPTION = ("Install a downloaded oss_client wheel into a versioned, uv-managed virtual environment under OSS_HOME, then flip the stable "
