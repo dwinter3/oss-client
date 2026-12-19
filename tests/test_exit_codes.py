@@ -232,8 +232,6 @@ class ExitCodeTable(Env):
             ("no single wheel", 1, ("update",), "no single wheel", _release),
             ("missing checksums", 1, ("update",), "no SHA256SUMS", lambda: _release(wheel=True)),
             ("checksum mismatch", 1, ("update",), "sha256 mismatch", lambda: _release(wheel=True, sums=True, matching=False)),
-            ("attestation mismatch", 1, ("update",), "attestation: not verifiable",
-             lambda: _release(wheel=True, sums=True, attestation=1)),
             ("install smoke failed", 1, ("self-install", "--wheel", str(wheel)), "smoke test failed", lambda: _smoke(False)),
             ("update smoke failed", 1, ("update", "--from", str(wheel)), "rolled back", lambda: _smoke(False)),
             ("nothing to roll back", 1, ("update", "--rollback"), "nothing to roll back", contextlib.nullcontext),

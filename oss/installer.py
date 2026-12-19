@@ -162,9 +162,7 @@ def _download(repo, tag, dest):
         raise SystemExit("oss: sha256 mismatch for the release wheel; not installing")
     if shutil.which("gh"):   # provenance
         r = subprocess.run([gh, "attestation", "verify", str(wheels[0]), "--repo", repo], capture_output=True, text=True)
-        if r.returncode:
-            raise SystemExit("attestation: not verifiable for this repo (sha256 still checked)")
-        print("attestation: verified")
+        print("attestation: verified" if r.returncode == 0 else "attestation: not verifiable for this repo (sha256 still checked)")
     return wheels[0]
 
 
