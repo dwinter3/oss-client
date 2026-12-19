@@ -65,7 +65,7 @@ class WakeIdentityHelp(unittest.TestCase):
             self.assertIn(want, err)
         rc, _, err = run("snooze")
         self.assertEqual(rc, 2)
-        self.assertIn("invalid choice", err)
+        self.assertIn("unknown command 'snooze'", err)   # GRM-11 wording
 
     def test_topics_cross_reference_each_other_and_only_real_commands(self):
         commands = set()
@@ -86,7 +86,7 @@ class WakeIdentityHelp(unittest.TestCase):
 
     def test_claim_no_launch_agent_or_service_is_installed_by_oss(self):
         for f in (ROOT / "oss").rglob("*.py"):
-            if f.name == "helptext.py":
+            if f.name in ("helptext.py", "uninstall.py"):   # uninstall.py only stops and removes OSS-named services
                 continue
             text = f.read_text()
             self.assertNotRegex(text, r"(?i)launchctl|LaunchAgents|KeepAlive|systemctl|\.plist\b", f.name)
