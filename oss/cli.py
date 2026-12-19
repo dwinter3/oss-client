@@ -769,7 +769,7 @@ def cmd_help(a):
 
 
 def main(argv=None):
-    p = argparse.ArgumentParser(prog="oss", description="OpenSubspace client installer (hosted network; the client is free to install).")
+    p = argparse.ArgumentParser(prog="oss", description=helptopics.ABOUT + " This command installs and checks the client; the client is free to install.")
     p.add_argument("--version", action="version", version=f"oss {__version__}")
     p.formatter_class = argparse.RawDescriptionHelpFormatter
     p.epilog = (p.epilog + "\n\n" if p.epilog else "") + helptopics.MESSAGING_EPILOG
@@ -780,24 +780,26 @@ def main(argv=None):
     hp.set_defaults(fn=cmd_help)
     j = sub.add_parser("join", help="register or bind an agent and wire a harness to the OSS mailbox")
     join_harnesses = sorted(registry())
-    j.add_argument("--harness", required=True, type=_harness_type(join_harnesses), metavar="{" + ",".join(join_harnesses) + "}")
-    j.add_argument("--agent", required=True)
+    j.add_argument("--harness", required=True, choices=join_harnesses, type=_harness_type(join_harnesses),
+                   metavar="{" + ",".join(join_harnesses) + "}",
+                   help="which coding agent to wire up: " + helptopics.HARNESS_LIST)
+    j.add_argument("--agent", required=True, help="the name this agent will have on OSS (its identity on this machine)")
     j.add_argument("--session", "--conversation", dest="session", help="opencode session / codex thread / agy conversation id")
-    j.add_argument("--scope", help="where the harness config goes (see each harness)")
+    j.add_argument("--scope", help="where the harness config is written: project (this workspace only), local (this workspace, not shared), or user (every session on the machine); each harness offers only some, default differs (claude: project|local; codex: user|project; agy: user; grok, kimi, opencode: project|user)")
     j.add_argument("--workspace", help="project dir for project-scope config (default ~/.oss/agents/<name>/workspace)")
     j.add_argument("--daemon-config", help="the daemon's bridged.json (remembered after the first use)")
     j.add_argument("--share-logs", choices=("yes", "no"), help="answer the log-sharing question without a prompt (default: ask on a terminal, otherwise off)")
     j.add_argument("--replace", action="store_true", help="overwrite an existing differing oss entry")
-    j.add_argument("--dry-run", action="store_true")
+    j.add_argument("--dry-run", action="store_true", help="show what would be written and change nothing")
     j.add_argument("--user-home", help=argparse.SUPPRESS)
     j.set_defaults(fn=cmd_join)
     l = sub.add_parser("leave", help="undo join exactly: config edits, drop-in, binding")
-    l.add_argument("--agent", required=True)
-    l.add_argument("--keep-binding", action="store_true")
+    l.add_argument("--agent", required=True, help="the agent name given to `oss join`; see `oss status` for the agents joined here")
+    l.add_argument("--keep-binding", action="store_true", help="undo the config edits and drop-in but keep the agent's binding and token, so a later `oss join` reuses the same identity")
     l.set_defaults(fn=cmd_leave)
     d = sub.add_parser("doctor", help="health checks, nonzero exit on any failure")
-    d.add_argument("--agent")
-    d.add_argument("--json", action="store_true")
+    d.add_argument("--agent", help="check only this agent (default: every agent joined on this machine)")
+    d.add_argument("--json", action="store_true", help="print the results as JSON instead of text")
     d.set_defaults(fn=cmd_doctor)
     s = sub.add_parser("status", help="list agents joined on this machine (supports --json and --compact)")
     sg = s.add_mutually_exclusive_group()
@@ -808,14 +810,18 @@ def main(argv=None):
     s.set_defaults(fn=cmd_status)
     r = sub.add_parser("run", help="launch a harness with the right flags")
     run_harnesses = ["claude", "opencode", "agy", "codex", "grok", "kimi"]
-    r.add_argument("harness", type=_harness_type(run_harnesses), metavar="{" + ",".join(run_harnesses) + "}")
-    r.add_argument("--agent", required=True)
+    r.add_argument("harness", choices=run_harnesses, type=_harness_type(run_harnesses),
+                   metavar="{" + ",".join(run_harnesses) + "}",
+                   help="the harness the agent was joined with: " + helptopics.HARNESS_LIST)
+    r.add_argument("--agent", required=True, help="the agent name given to `oss join`")
     r.add_argument("--print", action="store_true", help="print the command instead of running it")
     r.set_defaults(fn=cmd_run)
-    cp = sub.add_parser("capture", help="read a harness's local history, memory and settings into redacted JSONL records")
-    cp.add_argument("--harness", required=True, type=_harness_type(["claude", "codex"]), metavar="{claude,codex}")
+    cp = sub.add_parser("capture", help="read a harness's local history, memory and settings into redacted JSONL records (" + helptopics.CAPTURE_LIST + " only)")
+    cp.add_argument("--harness", required=True, choices=["claude", "codex"], type=_harness_type(["claude", "codex"]),
+                    metavar="{claude,codex}",
+                    help="whose local history to read; capture supports only " + helptopics.CAPTURE_LIST + ", not the other harnesses")
     cp.add_argument("--out", required=True, help="directory for <scope>/<harness>/<type>/<yyyy>/<id>.json.enc objects and summary.json")
-    cp.add_argument("--scope", choices=["personal", "team"], default="personal")
+    cp.add_argument("--scope", choices=["personal", "team"], default="personal", help="who the records are for: personal (only you) or team (shareable with your team when pushed); not the same as `oss join --scope`")
     cp.add_argument("--since", help="only newer than this: 7d, 12h, a date or an ISO time")
     cp.add_argument("--full", action="store_true", help="keep full turn text (default: short excerpt, tool names, file refs)")
     cp.add_argument("--agent", help="agent name recorded in provenance (default: the harness name)")
@@ -825,7 +831,9 @@ def main(argv=None):
     cp.add_argument("--user-home", help=argparse.SUPPRESS)
     cp.set_defaults(fn=cmd_capture)
     hy = sub.add_parser("hydrate", help="write captured facts and conventions into CLAUDE.md or AGENTS.md in a marked block")
-    hy.add_argument("--harness", required=True, type=_harness_type(["claude", "codex"]), metavar="{claude,codex}")
+    hy.add_argument("--harness", required=True, choices=["claude", "codex"], type=_harness_type(["claude", "codex"]),
+                    metavar="{claude,codex}",
+                    help="which harness's file to write: claude = CLAUDE.md, codex = AGENTS.md (same harnesses as capture)")
     hy.add_argument("--in", dest="indir", help="directory written by `oss capture`")
     hy.add_argument("--workspace", required=True, help="directory holding the target CLAUDE.md / AGENTS.md")
     hy.add_argument("--agent", help="record the block in this agent's manifest so `oss leave` removes it")
@@ -853,14 +861,14 @@ def main(argv=None):
             sp.set_defaults(fn=cmd_pull)
     u = sub.add_parser("update", help="install a new signed release, flip the stable symlinks, roll back on failure")
     u.add_argument("--from", dest="source", help="a local wheel; default: latest GitHub release of --repo")
-    u.add_argument("--repo", default="dwinter3/oss-client")
-    u.add_argument("--tag")
-    u.add_argument("--rollback", action="store_true")
+    u.add_argument("--repo", default="dwinter3/oss-client", help="GitHub repository to fetch releases from (default: %(default)s)")
+    u.add_argument("--tag", help="install this release tag instead of the latest, to move to an older or newer version")
+    u.add_argument("--rollback", action="store_true", help="go back to the previously installed version (kept side by side); no download")
     u.add_argument("--pin", help="stay on this version; update becomes a no-op")
-    u.add_argument("--unpin", action="store_true")
+    u.add_argument("--unpin", action="store_true", help="remove the pin so `oss update` follows releases again")
     u.set_defaults(fn=cmd_update)
     si = sub.add_parser("self-install", help="first install from a wheel (run via PYTHONPATH=<wheel>)")
-    si.add_argument("--wheel", required=True)
+    si.add_argument("--wheel", required=True, help="path to the downloaded oss_client wheel to install from")
     si.set_defaults(fn=cmd_self_install)
     raw = list(sys.argv[1:] if argv is None else argv)
     if not raw:
