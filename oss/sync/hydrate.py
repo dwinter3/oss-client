@@ -116,6 +116,10 @@ def hydrate(harness, indir, workspace, manifest=None, include_own=False):
     if harness not in TARGET:
         raise ValueError(f"hydrate supports claude and codex in this build, not {harness!r}")
     if not Path(indir).is_dir():   # a wrong import path must not look like "0 records, unchanged"
+        try:
+            check_workspace(workspace)
+        except MissingInputError as e:   # both are wrong: say so once, in a fixed order (--in, then --workspace), exit 2 as for either alone
+            raise MissingInputError(f"--in {indir}: no such directory; {str(e).rsplit('; nothing was written', 1)[0]}; nothing was written") from None
         raise MissingInputError(f"--in {indir}: no such directory")
     check_workspace(workspace)
     if not has_capture_data(indir):

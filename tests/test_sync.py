@@ -533,7 +533,8 @@ class TestCli(T):
         rc, _, err = self._hydrate("hydrate", "--harness", "claude", "--in", str(self.root / "missing"), "--workspace", str(self.root / "nonexistent"))
         self.assertEqual(rc, 2)
         self.assertIn("--in ", err)
-        self.assertNotIn("workspace", err)
+        self.assertLess(err.index("--in "), err.index("workspace"))     # GRM-90: --in is still first, and now the workspace is named too
+        self.assertIn("workspace " + str(self.root / "nonexistent") + " does not exist", err)
         cap = self._capture()
         rc, out, err = self._hydrate("hydrate", "--harness", "codex", "--in", str(cap), "--workspace", str(ws))
         self.assertEqual((rc, err), (0, ""))
