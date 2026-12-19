@@ -45,6 +45,16 @@ class MessagingHelp(unittest.TestCase):
         self.assertNotIn("agent-bridge", text)
         self.assertNotIn("alpha service", text)
 
+    def test_public_files_name_no_exp_host_or_private_repo(self):
+        """GH-SCAN-02: the README and all CLI help text (oss admin, oss approve, messaging) name only the live console."""
+        root = Path(__file__).resolve().parents[1]
+        for rel in ("README.md", "oss/cli.py", "oss/helptext.py"):
+            with self.subTest(file=rel):
+                body = (root / rel).read_text(encoding="utf-8")
+                self.assertNotIn("app.opensubspace.dev", body)
+                self.assertNotIn("agent-bridge", body)
+                self.assertNotIn("docs/CONSOLE.md", body)
+
     def test_receipts_do_not_claim_the_console_shows_state(self):
         text = flat(helptext.MESSAGING)
         self.assertIn("does not show delivery state", text)

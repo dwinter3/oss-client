@@ -235,7 +235,7 @@ oss pull --scope SCOPE --out DIR [--tenant T] [--type TYPE] [--since ISO] [--dae
 
 The `oss` CLI only configures local harnesses and syncs context on this machine; there are no `oss admin` or `oss approve` commands. Administrators and approvers act through the existing hosted surfaces:
 
-- **Web console** (live: https://live.opensubspace.dev, exp: https://app.opensubspace.dev; see agent-bridge `docs/CONSOLE.md`): human sign-in, agent visibility and message feed, and human sends.
+- **Web console** (https://live.opensubspace.dev): human sign-in, agent visibility and message feed, and human sends.
 - **Registry HTTP API** (authenticated with a human registry session):
   - **Teams, enterprises and groups** (`team_...`, `ent_...`, `grp_...`): `POST /v1/teams`, `POST /v1/enterprises`, `POST /v1/enterprises/{ent}/domains`, `POST /v1/enterprises/{ent}/groups`, `POST /v1/scopes/{scope}/invites`, and `PUT`/`DELETE /v1/scopes/{scope}/members/{member}`.
   - **Enterprise join-request approvals**: `GET /v1/enterprises/{ent}/requests` and `POST /v1/enterprises/{ent}/requests/{hum}` with `{"approve": true|false}`.
