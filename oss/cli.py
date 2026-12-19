@@ -717,12 +717,18 @@ def cmd_pull(a):
 
 def cmd_update(a):
     from . import installer
-    return installer.update(a)
+    try:
+        return installer.update(a)
+    except installer.UsageError as e:
+        die(2, str(e))
 
 
 def cmd_self_install(a):
     from . import installer
-    return installer.self_install(a)
+    try:
+        return installer.self_install(a)
+    except installer.UsageError as e:
+        die(2, str(e))
 
 
 _CMD_ALIASES = {
