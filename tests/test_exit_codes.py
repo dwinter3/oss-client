@@ -6,8 +6,10 @@
 The doctor/0 row must stay first: later rows join agents, and `oss doctor` with no --agent then checks them.
 """
 import contextlib
+import hashlib
 import json
 from pathlib import Path
+import subprocess
 import sys
 import unittest
 from unittest import mock
@@ -42,11 +44,47 @@ def _smoke(ok):
         yield
 
 
+@contextlib.contextmanager
+def _install_step_fails():
+    result = subprocess.CompletedProcess([], 1, stdout="", stderr="uv failed")
+    with mock.patch("oss.installer.shutil.which", return_value="/fake/uv"), \
+         mock.patch("oss.installer.subprocess.run", return_value=result):
+        yield
+
+
+@contextlib.contextmanager
+def _release(download=0, wheel=False, sums=False, matching=True, attestation=0):
+    def run(argv, **_kwargs):
+        if argv[1:3] == ["release", "download"]:
+            if not download:
+                dest = Path(argv[argv.index("--dir") + 1])
+                name = "oss_client-1.2.3-py3-none-any.whl"
+                if wheel:
+                    (dest / name).write_bytes(b"fake wheel")
+                if sums:
+                    digest = hashlib.sha256(b"fake wheel").hexdigest() if matching else "0" * 64
+                    (dest / "SHA256SUMS").write_text(f"{digest}  {name}\n", encoding="utf-8")
+            return subprocess.CompletedProcess(argv, download, stdout="", stderr="network down")
+        return subprocess.CompletedProcess(argv, attestation, stdout="", stderr="attestation mismatch")
+    with mock.patch("oss.installer.shutil.which", return_value="/fake/gh"), \
+         mock.patch("oss.installer.subprocess.run", side_effect=run):
+        yield
+
+
+@contextlib.contextmanager
+def _rollback_target_fails():
+    from oss import installer
+    installer._save_state({"current": "1.2.3", "previous": ["1.2.2"]})
+    with mock.patch("oss.installer.activate"), mock.patch("oss.installer._smoke", return_value=False):
+        yield
+
+
 class ExitCodeTable(Env):
     def test_representative_exit_per_code(self):
         readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
         self.assertIn("## Exit codes", readme)
         self.assertIn("There is no exit 3", readme)
+        self.assertIn("`oss update` and `oss self-install`", readme)
 
         root = self.root
         dc, uh = str(self.cfg), str(self.uhome)
@@ -74,6 +112,7 @@ class ExitCodeTable(Env):
         push_empty = root / "push-empty"
         push_empty.mkdir()
         wheel = str(root / "oss_client-1.2.3-py3-none-any.whl")
+        Path(wheel).write_bytes(b"fake wheel")
         store_flags = ("--daemon-config", str(store_cfg), "--scope")
 
         def seed_history():
@@ -175,6 +214,36 @@ class ExitCodeTable(Env):
         for cmd in ("join", "leave", "doctor", "run", "capture", "hydrate", "push", "pull", "update", "self-install"):
             for code in (0, 1, 2):
                 self.assertIn((cmd, code), seen)
+
+    def test_installer_error_exit_codes(self):
+        wheel = self.root / "oss_client-1.2.3-py3-none-any.whl"
+        wheel.write_bytes(b"fake wheel")
+        missing = self.root / "missing" / wheel.name
+        bad = self.root / "not-a-wheel.whl"
+        rows = [
+            ("bad wheel name", 2, ("self-install", "--wheel", str(bad)), "does not look like", contextlib.nullcontext),
+            ("missing wheel path", 2, ("update", "--from", str(missing)), "does not look like", contextlib.nullcontext),
+            ("missing uv", 1, ("self-install", "--wheel", str(wheel)), "uv is required",
+             lambda: mock.patch("oss.installer.shutil.which", return_value=None)),
+            ("install step failed", 1, ("self-install", "--wheel", str(wheel)), "install step failed", _install_step_fails),
+            ("missing gh", 1, ("update",), "gh is required",
+             lambda: mock.patch("oss.installer.shutil.which", return_value=None)),
+            ("network failed", 1, ("update",), "release download failed", lambda: _release(download=1)),
+            ("no single wheel", 1, ("update",), "no single wheel", _release),
+            ("missing checksums", 1, ("update",), "no SHA256SUMS", lambda: _release(wheel=True)),
+            ("checksum mismatch", 1, ("update",), "sha256 mismatch", lambda: _release(wheel=True, sums=True, matching=False)),
+            ("attestation mismatch", 1, ("update",), "attestation: not verifiable",
+             lambda: _release(wheel=True, sums=True, attestation=1)),
+            ("install smoke failed", 1, ("self-install", "--wheel", str(wheel)), "smoke test failed", lambda: _smoke(False)),
+            ("update smoke failed", 1, ("update", "--from", str(wheel)), "rolled back", lambda: _smoke(False)),
+            ("nothing to roll back", 1, ("update", "--rollback"), "nothing to roll back", contextlib.nullcontext),
+            ("rollback smoke failed", 1, ("update", "--rollback"), "staying on current", _rollback_target_fails),
+        ]
+        for name, code, argv, needle, cm in rows:
+            with self.subTest(path=name), cm():
+                rc, out, err = self.run_cli(*argv)
+            self.assertEqual(rc, code, out + err)
+            self.assertIn(needle, out + err)
 
 
 if __name__ == "__main__":

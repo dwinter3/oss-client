@@ -33,8 +33,10 @@ class InstallerTests(unittest.TestCase):
         return os.path.realpath(self.home / "bin" / "oss").split("/versions/")[1].split("/")[0]
 
     def test_wheel_version(self):
-        self.assertEqual(installer.wheel_version("/a/oss_client-1.4.2-py3-none-any.whl"), "1.4.2")
-        with self.assertRaises(SystemExit):
+        wheel = Path(self.tmp.name) / "oss_client-1.4.2-py3-none-any.whl"
+        wheel.write_bytes(b"fake wheel")
+        self.assertEqual(installer.wheel_version(wheel), "1.4.2")
+        with self.assertRaises(installer.UsageError):
             installer.wheel_version("evil-1.0.whl")
 
     def test_switch_then_rollback(self):

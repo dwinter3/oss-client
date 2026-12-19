@@ -14,6 +14,10 @@ PY = "3.13"
 KEEP = 3
 
 
+class UsageError(Exception):
+    pass
+
+
 def _vdir(v):
     return paths.home() / "versions" / v
 
@@ -29,8 +33,8 @@ def _save_state(st):
 
 def wheel_version(wheel):
     m = re.match(r"oss_client-([0-9][^-]*)-", Path(wheel).name)
-    if not m:
-        raise SystemExit(f"oss: {wheel} does not look like an oss_client wheel")
+    if not m or not Path(wheel).is_file():
+        raise UsageError(f"oss: {wheel} does not look like an oss_client wheel")
     return m.group(1)
 
 
@@ -158,7 +162,9 @@ def _download(repo, tag, dest):
         raise SystemExit("oss: sha256 mismatch for the release wheel; not installing")
     if shutil.which("gh"):   # provenance
         r = subprocess.run([gh, "attestation", "verify", str(wheels[0]), "--repo", repo], capture_output=True, text=True)
-        print("attestation: verified" if r.returncode == 0 else "attestation: not verifiable for this repo (sha256 still checked)")
+        if r.returncode:
+            raise SystemExit("attestation: not verifiable for this repo (sha256 still checked)")
+        print("attestation: verified")
     return wheels[0]
 
 
