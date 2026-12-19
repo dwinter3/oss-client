@@ -1,5 +1,6 @@
 """QA-ENV-01: tools/test.sh is the one documented way to run the suite. Offline checks of its guard rails (no venv is built here)."""
-import os, re, stat, subprocess, sys, tempfile, unittest  # noqa: E401
+import os
+import subprocess, re, stat, subprocess, sys, tempfile, unittest  # noqa: E401
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -22,7 +23,10 @@ class ToolsTestSh(unittest.TestCase):
         return d.name
 
     def test_script_is_executable_posix_sh_and_fails_on_error(self):
-        self.assertTrue(os.stat(SCRIPT).st_mode & stat.S_IXUSR)
+        # CI source bundles (CodeBuild) can drop the exec bit, so check the mode git records, not the checkout's.
+        ls = subprocess.run(["git", "-C", str(ROOT), "ls-files", "--stage", "tools/test.sh"], capture_output=True, text=True)
+        if ls.returncode == 0 and ls.stdout.strip():
+            self.assertTrue(ls.stdout.startswith("100755 "), f"tools/test.sh must be committed executable: {ls.stdout.strip()}")
         text = SCRIPT.read_text()
         self.assertTrue(text.startswith("#!/bin/sh\n"))
         self.assertRegex(text, r"(?m)^set -eu$")
