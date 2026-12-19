@@ -717,6 +717,16 @@ def _harness_type(allowed):
     return parse
 
 
+class _SingleValueAction(argparse.Action):
+    """Store one option value, rejecting conflicting repeats of the same option."""
+    def __call__(self, parser, namespace, values, option_string=None):
+        prev = getattr(namespace, self.dest, None)
+        if prev is not None and prev != values:
+            flag = option_string or (self.option_strings[0] if self.option_strings else self.dest)
+            parser.error(f"{flag} given twice ({prev}, {values}); pass it once")
+        setattr(namespace, self.dest, values)
+
+
 def _option_strings(parser):
     return sorted({opt for act in parser._actions for opt in act.option_strings})
 
@@ -811,8 +821,8 @@ def main(argv=None):
     hp.set_defaults(fn=cmd_help)
     j = sub.add_parser("join", help="register or bind an agent and wire a harness to the OSS mailbox")
     join_harnesses = sorted(registry())
-    j.add_argument("--harness", required=True, choices=join_harnesses, type=_harness_type(join_harnesses),
-                   metavar="{" + ",".join(join_harnesses) + "}",
+    j.add_argument("--harness", required=True, action=_SingleValueAction, choices=join_harnesses,
+                   type=_harness_type(join_harnesses), metavar="{" + ",".join(join_harnesses) + "}",
                    help="which coding agent to wire up: " + helptopics.HARNESS_LIST)
     j.add_argument("--agent", required=True, help="the name this agent will have on OSS (its identity on this machine)")
     j.add_argument("--session", "--conversation", dest="session", help="opencode session / codex thread / agy conversation id")
@@ -848,8 +858,8 @@ def main(argv=None):
     r.add_argument("--print", action="store_true", help="print the command instead of running it")
     r.set_defaults(fn=cmd_run)
     cp = sub.add_parser("capture", help="read a harness's local history, memory and settings into redacted JSONL records (" + helptopics.CAPTURE_LIST + " only)")
-    cp.add_argument("--harness", required=True, choices=["claude", "codex"], type=_harness_type(["claude", "codex"]),
-                    metavar="{claude,codex}",
+    cp.add_argument("--harness", required=True, action=_SingleValueAction, choices=["claude", "codex"],
+                    type=_harness_type(["claude", "codex"]), metavar="{claude,codex}",
                     help="whose local history to read; capture supports only " + helptopics.CAPTURE_LIST + ", not the other harnesses")
     cp.add_argument("--out", required=True, help="directory for <scope>/<harness>/<type>/<yyyy>/<id>.json.enc objects and summary.json")
     cp.add_argument("--scope", choices=["personal", "team"], default="personal", help="who the records are for: personal (only you) or team (shareable with your team when pushed); not the same as `oss join --scope`")
@@ -862,8 +872,8 @@ def main(argv=None):
     cp.add_argument("--user-home", help=argparse.SUPPRESS)
     cp.set_defaults(fn=cmd_capture)
     hy = sub.add_parser("hydrate", help="write captured facts and conventions into CLAUDE.md or AGENTS.md in a marked block")
-    hy.add_argument("--harness", required=True, choices=["claude", "codex"], type=_harness_type(["claude", "codex"]),
-                    metavar="{claude,codex}",
+    hy.add_argument("--harness", required=True, action=_SingleValueAction, choices=["claude", "codex"],
+                    type=_harness_type(["claude", "codex"]), metavar="{claude,codex}",
                     help="which harness's file to write: claude = CLAUDE.md, codex = AGENTS.md (same harnesses as capture)")
     hy.add_argument("--in", dest="indir", help="directory written by `oss capture`")
     hy.add_argument("--workspace", required=True, help="directory holding the target CLAUDE.md / AGENTS.md")
