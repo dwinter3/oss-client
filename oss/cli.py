@@ -537,12 +537,31 @@ def _doctor_agent(name, human=True):
 
 
 def _redact_home(text):
+    """Hide absolute paths. OSS_HOME and HOME keep their short forms. Anything else, including a source checkout
+    that is not under HOME, becomes `<source checkout>`. Matching HOME is not required for that."""
     s = str(text)
-    homes = sorted({str(Path.home()), str(Path.home().resolve())}, key=len, reverse=True)
+    bases = []
+    oss = str(paths.home())
+    if oss and oss != "/":
+        bases.append((oss, "~/.oss" if oss == os.path.expanduser("~/.oss") else "$OSS_HOME"))
+    src = diag.source_checkout()
+    if src is not None:
+        root = src.parent
+        for form in {str(root), str(root.resolve())}:
+            if form and form != "/":
+                bases.append((form, "<source checkout>"))
+    homes = {str(Path.home()), os.path.expanduser("~")}
+    try:
+        homes.add(str(Path.home().resolve()))
+    except OSError:
+        pass
     for h in homes:
         if h and h != "/":
-            s = s.replace(h, "~")
-    return s
+            bases.append((h, "~"))
+    for base, label in sorted(bases, key=lambda b: len(b[0]), reverse=True):
+        if base in s:
+            s = s.replace(base, label)
+    return re.sub(r"(?<![A-Za-z0-9_.~$<>])(/[^\s\"'`<>]+)", "<source checkout>", s)
 
 
 def _machine_checks():
@@ -1174,9 +1193,14 @@ def main(argv=None):
     hp.add_argument("topic", nargs="?", type=_help_topic_type(sub.choices),
                     metavar="{" + ",".join(sorted(helptopics.TOPICS)) + "}", help="messaging, wake, identity")
     hp.set_defaults(fn=cmd_help)
-    for topic in ("wake", "identity"):   # not commands: a guess at one prints the help topic instead of an invalid-choice error
-        tp = sub.add_parser(topic)   # no help=: argparse then leaves it out of the command list
+    # Guessed names, not commands. `oss wake` / `oss identity` print the help topic (see cmd_help). The docs
+    # say `oss help wake` and `oss help identity`. help=SUPPRESS marks that. argparse still prints a
+    # SUPPRESS subcommand as the sentinel "==SUPPRESS==" (it does not skip subactions), so those choice
+    # rows are dropped. The parser map keeps the alias, and both lists stay clear of it.
+    for topic in ("wake", "identity"):
+        tp = sub.add_parser(topic, help=argparse.SUPPRESS)
         tp.set_defaults(fn=cmd_help, topic=topic)
+    sub._choices_actions = [ch for ch in sub._choices_actions if ch.help != argparse.SUPPRESS]
     j = sub.add_parser("join", help="register or bind an agent and wire a harness to the OSS mailbox",
                        usage="oss join --harness HARNESS --agent NAME [options]")
     j.__class__ = _JoinParser   # add_parser does not take a per-command parser class
@@ -1312,7 +1336,8 @@ def main(argv=None):
     if not raw:
         def short(h):   # one line each: the first clause of the help
             return textwrap.shorten(re.split(r"[;:(]| \u2014 |\. ", h, 1)[0].strip(), width=72, placeholder="...")
-        lines = [f"  {ch.metavar or ch.dest:<12} {short(ch.help)}" for ch in sub._choices_actions if ch.help]
+        lines = [f"  {ch.metavar or ch.dest:<12} {short(ch.help)}"
+                 for ch in sub._choices_actions if ch.help and ch.help != argparse.SUPPRESS]
         err("oss: error: no command given (for example 'oss status', 'oss doctor' or 'oss join --harness claude --agent my-agent-name')\n\n"
             "commands:\n" + "\n".join(lines) + "\n\nRun 'oss help' for topics, 'oss --help' for the full list, or 'oss <command> --help' for one command.")
         return 2
@@ -1334,14 +1359,21 @@ def main(argv=None):
                 hint = _CMD_HINTS.get(bad_cmd.strip().lower())
                 p.error(f"unknown command {bad_cmd!r}. Did you mean {cand!r}? Run 'oss {cand} --help'." + (f" Note: {hint}." if hint else ""))
             p.error(f"unknown command {bad_cmd!r}")
-        if cmd_idx is not None and raw[cmd_idx] in sub.choices and raw[cmd_idx] != "run":
+        if cmd_idx is not None and raw[cmd_idx] in sub.choices:
+            cmd_name = raw[cmd_idx]
             sub_tokens = raw[cmd_idx + 1:]
             before_dd = sub_tokens[:sub_tokens.index("--")] if "--" in sub_tokens else sub_tokens
             if not any(t in ("-h", "--help") for t in before_dd):
-                sp = sub.choices[raw[cmd_idx]]
-                sub_bad = _unknown_flags(sp, sub_tokens)
-                if sub_bad:
-                    sp.error(_flag_error_msg(sp, sub_bad, cmd=raw[cmd_idx], top_parser=p))
+                sp = sub.choices[cmd_name]
+                # Before required-argument checks. `run` otherwise keeps unknown flags for the harness, so
+                # `oss run --json` would complain about --agent and never name --json.
+                if any(t == "--json" or t.startswith("--json=") for t in before_dd) and not any(
+                        "--json" in act.option_strings for act in sp._actions):
+                    sp.error("--json is supported only by doctor, status and whoami")
+                if cmd_name != "run":
+                    sub_bad = _unknown_flags(sp, sub_tokens)
+                    if sub_bad:
+                        sp.error(_flag_error_msg(sp, sub_bad, cmd=cmd_name, top_parser=p))
     tail = []
     if cmd_idx is not None and raw[cmd_idx] == "run" and "--" in raw[cmd_idx + 1:]:
         # `run`'s harness is now an optional positional: argparse would take the first word after `--` for it, so the

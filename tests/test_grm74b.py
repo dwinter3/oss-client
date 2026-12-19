@@ -32,7 +32,8 @@ class SourceCheckout(Env):
         by = {c["name"]: c for c in d["checks"] if "agent" not in c}
         for n in ("managed venv", "PATH"):
             self.assertEqual(by[n]["status"], "ok", by[n])
-            self.assertIn("source checkout at /work/oss-client", by[n]["detail"])
+            self.assertIn("source checkout at <source checkout>", by[n]["detail"])
+            self.assertNotIn("/work/oss-client", by[n]["detail"])
         self.assertEqual((rc, d["ok"]), (0, True), [c for c in d["checks"] if c["status"] != "ok"])
 
     def test_managed_install_missing_venv_and_path_still_warns_and_exits_1(self):

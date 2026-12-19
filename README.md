@@ -201,7 +201,7 @@ tools/test.sh                        # the whole suite
 tools/test.sh -v                     # extra arguments go to `unittest discover`
 tools/test.sh -p 'test_status*.py'   # a subset
 OSS_TEST_PYTHON=3.12 tools/test.sh   # another Python minor, if 3.13 is not installed
-OSS_REGEN_GOLDEN=1 sh tools/test.sh -p test_cli_surface.py   # rewrite tests/golden/cli; records the Python minor in tests/golden/cli/VERSION
+OSS_REGEN_GOLDEN=1 sh tools/test.sh -p test_cli_surface.py   # rewrite tests/golden/cli on Python 3.13; records that minor in tests/golden/cli/VERSION
 ```
 
 It creates `.venv` once and reinstalls only when `pyproject.toml` or the Python changed; it exits nonzero on any failure and does not touch your HOME config.

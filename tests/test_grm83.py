@@ -97,7 +97,7 @@ class Grm83(Env):
         self.assertNotIn("boom " + key, out_h + out_t)
 
     def test_commands_without_json_reject_the_flag(self):
-        for cmd in ("leave", "who", "update", "devices", "uninstall", "help"):
+        for cmd in ("leave", "who", "update", "devices", "uninstall", "help", "run"):
             with self.subTest(cmd=cmd):
                 rc, out, err = self.run_cli(cmd, "--json")
                 self.assertEqual(rc, 2, out + err)

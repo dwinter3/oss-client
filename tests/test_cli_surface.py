@@ -14,8 +14,10 @@ differs on other minors). Rewrite both with:
     OSS_REGEN_GOLDEN=1 sh tools/test.sh -p test_cli_surface.py
 
 Exit codes, command lists, `--json` and the path scan run on every Python.
-Where the CLI is inconsistent, the case is a skipped test whose reason is
-`GAP TEST-HELP-01: <case>`. cli.py is left unchanged (REF-CLI-01 follows).
+`wake` and `identity` stay guessed-command aliases (`oss help wake`, `oss help identity`)
+and are hidden with argparse.SUPPRESS, so a new subcommand with no help text does not pass.
+`oss run --json` is rejected. Doctor text and JSON say `<source checkout>` instead of an
+absolute path outside HOME and OSS_HOME.
 """
 import argparse, contextlib, gc, io, json, os, re, sys, tempfile, unittest, warnings  # noqa: E401
 from pathlib import Path
@@ -27,10 +29,10 @@ from oss import cli, helptext  # noqa: E402
 
 GOLDEN = Path(__file__).resolve().parent / "golden" / "cli"
 REGEN = os.environ.get("OSS_REGEN_GOLDEN") == "1"
-# Parser subcommands that are registered with no help text, so argparse omits them
-# from both command lists. A name outside this set that is also omitted does not pass.
-KNOWN_UNLISTED = frozenset({"wake", "identity"})
+# Guessed-command aliases. Visible commands are every other subcommand; each of those has help text.
+HIDDEN_ALIASES = frozenset({"wake", "identity"})
 JSON_COMMANDS = frozenset({"doctor", "status", "whoami"})
+JSON_ONLY = "--json is supported only by doctor, status and whoami"
 # Fresh home, nothing joined: doctor warns (exit 1); status and whoami exit 0.
 JSON_EXIT = {"doctor": 1, "status": 0, "whoami": 0}
 TOKEN_RE = re.compile(
@@ -221,19 +223,23 @@ class CliSurface(unittest.TestCase):
         top = set(names_in_top(self.invoke(["--help"])[1]))
         self.assertTrue(bare, "bare oss printed no command list")
         self.assertTrue(top, "oss --help printed no command list")
-        names = set(self.commands)
-        missing_bare, missing_top = names - bare, names - top
-        self.assertLessEqual(missing_bare, KNOWN_UNLISTED, "new subcommand missing from bare oss")
-        self.assertLessEqual(missing_top, KNOWN_UNLISTED, "new subcommand missing from oss --help")
-        self.assertEqual(bare - names, set())
-        self.assertEqual(top - names, set())
-        # A helped command is never one of the known omissions: those have no help text.
-        helped = {ch.dest for ch in self.sub._choices_actions if ch.help}
-        self.assertEqual(helped - bare, set())
-        self.assertEqual(helped - top, set())
-        if missing_bare or missing_top:
-            shown = ", ".join(sorted(missing_bare | missing_top))
-            self.skipTest(f"GAP TEST-HELP-01: {shown} omitted from the command lists")
+        actions = {ch.dest: ch.help for ch in self.sub._choices_actions}
+        visible, hidden, no_help = set(), set(), []
+        for name in self.commands:
+            help_text = actions.get(name)
+            # SUPPRESS aliases are removed from the choice rows (argparse would print the sentinel).
+            if help_text == argparse.SUPPRESS or (name in HIDDEN_ALIASES and name not in actions):
+                hidden.add(name)
+            elif name not in actions or not help_text:
+                no_help.append(name)
+            else:
+                visible.add(name)
+        self.assertEqual(no_help, [], "a subcommand has no help text")
+        self.assertEqual(hidden, HIDDEN_ALIASES)
+        self.assertEqual(visible, bare)
+        self.assertEqual(visible, top)
+        self.assertTrue(hidden.isdisjoint(bare))
+        self.assertTrue(hidden.isdisjoint(top))
 
     def test_json_is_listed_only_for_doctor_status_and_whoami(self):
         found = set()
@@ -263,23 +269,50 @@ class CliSurface(unittest.TestCase):
                 else:
                     self.assertEqual(rc, 2, name)
                     self.assertEqual(out, "")
-                    if name == "run":
-                        continue
-                    self.assertIn("--json", err, name)
+                    self.assertIn(JSON_ONLY if name == "run" else "--json", err, name)
 
     def test_run_json_names_the_flag(self):
         rc, out, err = self.invoke(["run", "--json"])
         self.assertEqual((rc, out), (2, ""))
-        if "--json" not in err:
-            self.skipTest("GAP TEST-HELP-01: run --json exits 2 without naming --json")
+        self.assertIn(JSON_ONLY, err)
 
     def test_doctor_json_hides_the_checkout_path(self):
         rc, out, err = self.invoke(["doctor", "--json"])
         self.assertEqual((rc, err), (1, ""))
         json.loads(out)
-        self.assert_clean(out, "doctor --json", allow_checkout=True)
-        if str(ROOT) in out:
-            self.skipTest("GAP TEST-HELP-01: doctor --json prints the source checkout path")
+        self.assert_clean(out, "doctor --json")
+        self.assertIn("<source checkout>", out)
+        rc_t, out_t, err_t = self.invoke(["doctor"])
+        self.assertEqual(err_t, "")
+        self.assertEqual(rc_t, 1)
+        self.assert_clean(out_t, "doctor")
+        self.assertIn("<source checkout>", out_t)
+
+    def test_stale_v014_reports_already_match_main(self):
+        """GRM-92, GRM-95, GRM-97 and GRM-98 were filed against installed v0.1.4.
+        Current main already behaves this way, so the cases are pinned here."""
+        rc, out, err = self.invoke([])
+        self.assertEqual((rc, out), (2, ""))
+        self.assertIn("no command given", err)
+        self.assertIn("commands:", err)
+        self.assertNotIn("arguments are required", err)
+        for name in ("whoami", "who"):
+            self.assertIn(name, err)
+
+        rc, out, err = self.invoke(["help", "wake"])
+        self.assertEqual((rc, err), (0, ""))
+        self.assertNotIn("invalid choice", out)
+        self.assertIn("Daemon: yes", out)
+
+        rc, out, err = self.invoke(["doctor", "mybot"])
+        self.assertEqual((rc, out), (2, ""))
+        self.assertIn("`oss doctor --agent mybot`", err)
+
+        for name in ("whoami", "who"):
+            self.assertIn(name, self.commands)
+            rc, out, err = self.invoke([name])
+            self.assertNotIn("invalid choice", out + err, name)
+            self.assertNotIn("unknown command", out + err, name)
 
     def test_other_output_hides_home_and_tokens(self):
         invocations = [(slug, argv) for slug, argv in self.help_cases()]
