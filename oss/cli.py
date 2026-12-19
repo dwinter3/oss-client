@@ -1014,15 +1014,17 @@ def main(argv=None):
             sp.add_argument("--since", help="only records created at or after this ISO time")
             sp.set_defaults(fn=cmd_pull)
     u = sub.add_parser("update", help=helptopics.UPDATE_HELP)
-    u.add_argument("--from", dest="source", help="a local wheel; default: latest GitHub release of --repo")
+    u.add_argument("--from", dest="source", help="install this local oss_client wheel instead of downloading a release; overrides an update pin")
     u.add_argument("--repo", default="dwinter3/oss-client", help="GitHub repository to fetch releases from (default: %(default)s)")
-    u.add_argument("--tag", help="install this release tag instead of the latest, to move to an older or newer version")
+    u.add_argument("--tag", help="download and install this release tag from --repo instead of the latest release; overrides an update pin")
     u.add_argument("--rollback", action="store_true", help="switch back to the previously installed version, which is kept side by side; nothing is downloaded, and it reports an error if there is no previous version")
     u.add_argument("--pin", metavar="VERSION", help="record VERSION as pinned: `oss update` then does nothing (unless --from or --tag is given) until --unpin; it does not install VERSION")
     u.add_argument("--unpin", action="store_true", help="remove the pin set by --pin, so `oss update` installs new releases again")
     u.set_defaults(fn=cmd_update)
-    si = sub.add_parser("self-install", help="first install from a wheel (run via PYTHONPATH=<wheel>)")
-    si.add_argument("--wheel", required=True, help="path to the downloaded oss_client wheel to install from")
+    si = sub.add_parser("self-install", help=helptopics.SELF_INSTALL_HELP,
+                        description=helptopics.SELF_INSTALL_DESCRIPTION)
+    si.add_argument("--wheel", required=True,
+                    help="path to an existing downloaded file named oss_client-<version>-<python>-<abi>-<platform>.whl")
     si.set_defaults(fn=cmd_self_install)
     raw = list(sys.argv[1:] if argv is None else argv)
     if not raw:
