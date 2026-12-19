@@ -18,12 +18,12 @@ HEADER = ("## Imported from other harnesses (OpenSubspace)\n"
 def load_records(indir):
     """Read alg none and local-aesgcm-v1 objects. A local object that cannot be opened (no key, wrong key, altered, moved)
     raises envelope.LocalKeyProblem and nothing is returned, so a bad key never yields a partial result."""
-    recs, held = [], []
+    recs, held = [], {}
 
-    def local_key():
-        if not held:
-            held.append(localkey.require())
-        return held[0]
+    def local_key(kid):
+        if kid not in held:
+            held[kid] = localkey.require(kid)
+        return held[kid]
 
     try:
         for t in ("memory.fact", "convention"):
@@ -44,7 +44,7 @@ def load_records(indir):
                 if rec.get("type") == t and isinstance(rec.get("payload"), dict):
                     recs.append(rec)
     finally:
-        for k in held:
+        for k in held.values():
             k.wipe()
     return recs
 

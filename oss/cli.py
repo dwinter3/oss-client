@@ -599,6 +599,9 @@ def cmd_capture(a):
                             f"{s['alg']} (AES-256-GCM under this machine's local key; objects can only be read here)"))
     for t, n in s["records_total"].items():
         say(f"  {t}: {n} ({s['records_added'][t]} new)")
+    if s.get("existing_plaintext_objects"):
+        say(f"  NOTE: {s['existing_plaintext_objects']} existing object(s) in {a.out} are still PLAINTEXT (alg none, written before "
+            "encryption was the default) and were not rewritten; see README, 'Migration'")
     red = s["redactions"]
     say("  redactions: " + (", ".join(f"{k}={v}" for k, v in red.items()) if red else "none"))
     say(f"  settings: {s['settings_denied']} permission-class key(s) never captured, "
@@ -693,6 +696,8 @@ def cmd_pull(a):
         raise SystemExit(f"oss: {e}")
     say(f"oss pull: {r['written']} written ({'PLAINTEXT, alg none' if r['alg'] == 'none' else 'encrypted, ' + r['alg']}), "
         f"{r['already_local']} already local, {r['listed']} listed -> {a.out}/{a.scope}")
+    if r.get("left_plaintext"):
+        say(f"  NOTE: {r['left_plaintext']} object(s) already in {a.out} are still PLAINTEXT (alg none) and were not rewritten; see README, 'Migration'")
     for f in r["failed"][:20]:
         err(f"  failed: {f}")
     return 1 if r["failed"] else 0

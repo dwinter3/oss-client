@@ -29,6 +29,13 @@ def _private_dirs(root, leaf):
             cur.mkdir(mode=0o700)
 
 
+def _is_plaintext(path):
+    try:
+        return json.loads(path.read_text(encoding="utf-8")).get("alg") == "none"
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
 def build(item, harness, agent, red, full):
     rtype, source, line, created, session, payload = item
     payload = red.clean(payload)          # redact first, so truncation can never leave half a secret
@@ -79,6 +86,8 @@ def capture(harness, out, user_home=None, scope="personal", since=None, full=Fal
                 _private_dirs(out, path.parent)
                 files.atomic_write(path, json.dumps(env, ensure_ascii=False, sort_keys=True) + "\n", 0o600)
                 added[rec["type"]] += 1
+            elif alg != "none" and _is_plaintext(path):
+                stats["left_plaintext"] += 1     # an object from before encryption was the default stays as it is
     finally:
         if lk:
             lk.wipe()
@@ -87,6 +96,7 @@ def capture(harness, out, user_home=None, scope="personal", since=None, full=Fal
     summary = {"schema": SCHEMA_VERSION, "harness": harness, "scope": scope, "alg": alg, "full": bool(full),
                "since": cutoff, "records_added": added, "records_total": counts,
                "redactions": red.summary(), "settings_denied": stats["settings_denied"],
-               "settings_not_allowlisted": stats["settings_unlisted"], "skipped_by_since": stats["skipped_since"]}
+               "settings_not_allowlisted": stats["settings_unlisted"], "skipped_by_since": stats["skipped_since"],
+               "existing_plaintext_objects": stats["left_plaintext"]}
     files.atomic_write(out / "summary.json", json.dumps(summary, indent=2) + "\n", 0o600)
     return summary

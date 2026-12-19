@@ -138,7 +138,7 @@ oss hydrate --harness claude|codex --workspace DIR --remove
 
 **Local at-rest key.** One 256-bit key per OSS home (`~/.oss`, or `$OSS_HOME`), created on first use with no network. On macOS it goes in the login Keychain (generic password, service `oss-local-at-rest`); otherwise, or if the Keychain cannot be used (or `OSS_LOCAL_KEY_BACKEND=file`), in `~/.oss/keys/local-at-rest.key` (mode 600, directory 700). It is read only when encrypting or decrypting and is never printed or logged. **Back it up or lose the objects:** encrypted objects can only be read on a machine that has this key, and `hydrate` and `push` stop with a clear error (writing nothing) if the key is missing or wrong. A key is never created just to read. Do not move objects between OSS homes without copying the key.
 
-**Migration.** Existing plaintext (`alg: none`) objects still read, in `hydrate` and `push`, mixed freely with encrypted ones. They are not rewritten automatically. To encrypt an old tree, capture again into a new `--out` (objects are keyed by content hash) and delete the old directory.
+**Migration.** Existing plaintext (`alg: none`) objects still read, in `hydrate` and `push`, mixed freely with encrypted ones. They are not rewritten automatically. To encrypt an old tree, capture again into a new `--out` (objects are keyed by content hash) and delete the old directory. `capture` and `pull` tell you when objects already in `--out` are still plaintext.
 
 ### What capture reads and hydrate writes
 
@@ -205,7 +205,7 @@ stores it and the console shows it; an older hub ignores the field.
 
 ```
 oss push --scope SCOPE [--tenant T] [--in DIR] [--from personal|team] [--daemon-config bridged.json]
-oss pull --scope SCOPE --out DIR [--tenant T] [--type TYPE] [--since ISO] [--daemon-config bridged.json]
+oss pull --scope SCOPE --out DIR [--tenant T] [--type TYPE] [--since ISO] [--plaintext] [--daemon-config bridged.json]
 ```
 
 `SCOPE` is a registry scope id (`team_...`, `ent_...`, `grp_...`) you or your agent belong to. `push` reads what `oss capture` wrote (`--in`, default `~/.oss/context`; `--from` picks the local capture scope to send), **encrypts every record on this machine** and uploads only ciphertext. `pull` lists the scope, downloads, checks sha256 and routing fields, decrypts, then re-encrypts under the local at-rest key (`--plaintext` to opt out, with a warning) and writes the same `<scope>/<harness>/<type>/<yyyy>/<id>.json.enc` tree `capture` writes, so `oss hydrate --in DIR` works on it.

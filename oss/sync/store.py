@@ -172,12 +172,12 @@ def _check_parts(env):
 
 def _push_batch(client, scope, tenant, batch, res, held=None):
     dk = None
-    held = [] if held is None else held
+    held = {} if held is None else held
 
-    def local_key():
-        if not held:
-            held.append(localkey.require())
-        return held[0]
+    def local_key(kid):
+        if kid not in held:
+            held[kid] = localkey.require(kid)
+        return held[kid]
 
     try:
         dk = client.datakey(scope, tenant)
@@ -242,7 +242,7 @@ def _push_batch(client, scope, tenant, batch, res, held=None):
     finally:
         if dk:
             dk.wipe()
-        for k in held:
+        for k in held.values():
             k.wipe()
 
 
@@ -272,6 +272,8 @@ def pull(client, scope, outdir, tenant, type=None, since=None, say=lambda m: Non
             continue
         if dest.exists():
             res["already_local"] += 1
+            if not plaintext and capture._is_plaintext(dest):
+                res["left_plaintext"] = res.get("left_plaintext", 0) + 1
         else:
             todo.append((row, dest))
     keys = {}    # wrapped_key -> DataKey, for this pull only
