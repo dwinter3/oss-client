@@ -37,11 +37,19 @@ class ToolsTestSh(unittest.TestCase):
 
     def test_it_matches_what_ci_runs(self):
         ci = (ROOT / "ci" / "buildspec-ci.yml").read_text()
-        # TOOL-CI-02: CI runs the same script (so the ResourceWarning gate and output scan apply), with uv's interpreter
-        self.assertIn("OSS_TEST_CMD='uv run --python 3.13 python' sh tools/test.sh", ci)
+        # TOOL-CI-03: the leak-gated suite runs on the declared floor and the three versions above it, in that order.
+        versions = ("3.11", "3.12", "3.13", "3.14")
+        for minor in versions:
+            self.assertIn(f"OSS_TEST_CMD='uv run --python {minor} python' sh tools/test.sh", ci)
+        positions = [ci.index(f"--python {minor} python") for minor in versions]
+        self.assertEqual(positions, sorted(positions))
         self.assertNotIn("python -m unittest discover", ci)
-        want = re.search(r"--python (\d+\.\d+)", ci).group(1)
-        self.assertIn(f"OSS_TEST_PYTHON:-{want}", SCRIPT.read_text(), "tools/test.sh must default to the Python minor CI uses")
+        # The local default follows runtime-versions (still 3.13), not the first --python command.
+        runtime = re.search(r"(?m)^\s*python:\s*(\d+\.\d+)\s*$", ci)
+        self.assertIsNotNone(runtime, "runtime-versions must name the local default")
+        self.assertEqual(runtime.group(1), "3.13")
+        self.assertIn(f"OSS_TEST_PYTHON:-{runtime.group(1)}", SCRIPT.read_text(),
+                      "tools/test.sh must default to the runtime-versions Python minor")
 
     def test_oss_test_cmd_replaces_the_venv_and_keeps_the_gate(self):
         """TOOL-CI-02: with OSS_TEST_CMD the script builds no venv, runs that command, and still fails on a ResourceWarning."""

@@ -1,4 +1,4 @@
-# CI-AWS: oss-client "ci" check (port of .github/workflows/ci.yml job test: uv + python 3.13 unittest).
+# CI-AWS: oss-client "ci" check (uv runs the leak-gated suite on Python 3.11, 3.12, 3.13 and 3.14).
 # The release job (tag push, cosign, attestations) needs GitHub OIDC and stays out of this build.
 version: 0.2
 env:
@@ -12,7 +12,10 @@ phases:
       - pip install uv
   build:
     commands:
+      - OSS_TEST_CMD='uv run --python 3.11 python' sh tools/test.sh
+      - OSS_TEST_CMD='uv run --python 3.12 python' sh tools/test.sh
       - OSS_TEST_CMD='uv run --python 3.13 python' sh tools/test.sh
+      - OSS_TEST_CMD='uv run --python 3.14 python' sh tools/test.sh
 cache:
   paths:
     - /root/.cache/uv/**/*
