@@ -78,7 +78,7 @@ def target_path(harness, workspace):
 
 
 class MissingInputError(ValueError):
-    """Raised when --in does not exist or is not a directory."""
+    """Raised when --in or --workspace does not exist or is not a directory."""
 
 
 class EmptyCaptureError(ValueError):
@@ -103,11 +103,21 @@ def _suggest_capture_dir(indir):
     return "the --out directory written by `oss capture`"
 
 
+def check_workspace(workspace):
+    """--workspace must be an existing directory. hydrate never creates it: a typo must not look like "unchanged"."""
+    p = Path(workspace)
+    if p.is_dir():
+        return
+    what = "is not a directory" if p.exists() else "does not exist"
+    raise MissingInputError(f"workspace {workspace} {what}; nothing was written")
+
+
 def hydrate(harness, indir, workspace, manifest=None, include_own=False):
     if harness not in TARGET:
         raise ValueError(f"hydrate supports claude and codex in this build, not {harness!r}")
     if not Path(indir).is_dir():   # a wrong import path must not look like "0 records, unchanged"
         raise MissingInputError(f"--in {indir}: no such directory")
+    check_workspace(workspace)
     if not has_capture_data(indir):
         raise EmptyCaptureError(f"no capture data found in {indir}; did you mean {_suggest_capture_dir(indir)}?")
     body, stats = render(load_records(indir), harness, include_own)
@@ -120,5 +130,6 @@ def hydrate(harness, indir, workspace, manifest=None, include_own=False):
 
 
 def remove(harness, workspace):
+    check_workspace(workspace)
     path = target_path(harness, workspace)
     return files.md_unblock({"file": str(path), "block": BLOCK, "created_file": False})
