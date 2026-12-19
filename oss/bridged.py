@@ -1472,10 +1472,9 @@ def _cursor_of(path):
 try:
     from . import inbox_sig as _sig
 except ImportError:
-    try:
-        import inbox_sig as _sig
-    except ImportError:
-        import oss.inbox_sig as _sig
+    # Run as a script (the generated MCP config is `python -I oss_mcp.py`): -I leaves this file's directory off sys.path.
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import inbox_sig as _sig
 
 INBOX_MAC_LABEL = _sig.INBOX_MAC_LABEL
 InboxKeyError = _sig.InboxKeyError
