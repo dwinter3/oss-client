@@ -100,7 +100,9 @@ class CliFlagErrorTests(unittest.TestCase):
         self.assertEqual(out_v, out_ver)
         self.assertTrue(out_v.strip())
         self.assertNotIn("required: cmd", err_v)
-        for flag in ("-V", "-vv",):
+        rc_cap, out_cap, err_cap = self.invoke("-V")   # GRM-21: -V is the same as -v
+        self.assertEqual((rc_cap, out_cap, err_cap), (0, out_ver, ""))
+        for flag in ("-vv",):
             with self.subTest(flag=flag):
                 rc, _out, err = self.invoke(flag)
                 self.assertEqual(rc, 2)

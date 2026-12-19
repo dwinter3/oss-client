@@ -9,7 +9,7 @@ from .harness import Ctx, registry, version_of
 
 NAME_RE = bridged.NAME_RE
 # Docs literals that match NAME_RE. Exact match after one <> or {} pair is unwrapped, not a substring.
-_PLACEHOLDER_NAMES = frozenset({"agent_name", "your-agent", "name", "example", "my-agent", "changeme"})
+_PLACEHOLDER_NAMES = frozenset({"agent_name", "your-agent", "name", "example", "my-agent", "changeme", "agent", "test"})
 MIN_VERSIONS = {"claude": (2, 1, 292), "opencode": (2, 5, 0), "codex": (0, 170, 0), "grok": (1, 0, 100), "agy": (1, 5, 0), "kimi": (2, 10, 0)}
 
 
@@ -65,14 +65,18 @@ def _agent_name(value):
     return value
 
 
-def reject_placeholder_name(name):
-    """Refuse a placeholder copied from the docs. A real name that only contains one of these words still passes."""
+def reject_placeholder_name(name, joined_ok=False):
+    """Refuse a placeholder copied from the docs. A real name that only contains one of these words still passes.
+    joined_ok: an agent already joined under that name (before the name was reserved) can still be doctored or run, so it
+    can be inspected and then left; only new joins are refused."""
+    if joined_ok and (paths.agent_dir(str(name or "").strip()) / "agent.json").is_file():
+        return
     text = str(name or "").strip()
     if len(text) >= 2 and ((text[0] == "<" and text[-1] == ">") or (text[0] == "{" and text[-1] == "}")):
         text = text[1:-1].strip()
     key = text.casefold()
     if key in _PLACEHOLDER_NAMES:
-        die(2, f"oss: --agent {name!r} is a placeholder ({key}). Use a real name, for example lane-7.")
+        die(2, f"oss: --agent {name!r} is a reserved placeholder name ({key}). Pick a specific name for this agent, for example lane-7 or review-bot.")
 
 
 def load_agent(name):
@@ -393,7 +397,7 @@ def _machine_checks():
 
 def cmd_doctor(a):
     if a.agent:
-        reject_placeholder_name(a.agent)
+        reject_placeholder_name(a.agent, joined_ok=True)
         if a.json:
             raw = doctor_checks(a.agent)
             checks = [{"name": x, "ok": o is not False, "detail": _redact_home(d)} for x, o, d in raw]
@@ -534,7 +538,7 @@ def cmd_status(a):
 
 
 def cmd_run(a):
-    reject_placeholder_name(a.agent)
+    reject_placeholder_name(a.agent, joined_ok=True)
     ad, _ = load_agent(a.agent)
     if ad["harness"] != a.harness:
         die(2, f"oss: {a.agent} is joined as {ad['harness']}, not {a.harness}")
@@ -1050,7 +1054,7 @@ def main(argv=None):
     raw = list(sys.argv[1:] if argv is None else argv)
     if not raw:
         p.error("no command given. Run 'oss --help' to see commands (e.g. 'oss status', 'oss doctor', 'oss join --help').")
-    if raw == ["-v"]:  # a lone -v is --version; any other unknown flag is still named in the error
+    if raw in (["-v"], ["-V"]):   # a lone -v or -V is --version; any other unknown flag is still named in the error
         raw = ["--version"]
     cmd_idx = next((i for i, t in enumerate(raw) if not t.startswith("-")), None)
     top_tokens = raw[:cmd_idx] if cmd_idx is not None else raw
