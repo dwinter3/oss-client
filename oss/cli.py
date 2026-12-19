@@ -65,8 +65,12 @@ def _agent_name(value):
     return value
 
 
-def reject_placeholder_name(name):
-    """Refuse a placeholder copied from the docs. A real name that only contains one of these words still passes."""
+def reject_placeholder_name(name, joined_ok=False):
+    """Refuse a placeholder copied from the docs. A real name that only contains one of these words still passes.
+    joined_ok: an agent already joined under that name (before the name was reserved) can still be doctored or run, so it
+    can be inspected and then left; only new joins are refused."""
+    if joined_ok and (paths.agent_dir(str(name or "").strip()) / "agent.json").is_file():
+        return
     text = str(name or "").strip()
     if len(text) >= 2 and ((text[0] == "<" and text[-1] == ">") or (text[0] == "{" and text[-1] == "}")):
         text = text[1:-1].strip()
@@ -393,7 +397,7 @@ def _machine_checks():
 
 def cmd_doctor(a):
     if a.agent:
-        reject_placeholder_name(a.agent)
+        reject_placeholder_name(a.agent, joined_ok=True)
         if a.json:
             raw = doctor_checks(a.agent)
             checks = [{"name": x, "ok": o is not False, "detail": _redact_home(d)} for x, o, d in raw]
@@ -534,7 +538,7 @@ def cmd_status(a):
 
 
 def cmd_run(a):
-    reject_placeholder_name(a.agent)
+    reject_placeholder_name(a.agent, joined_ok=True)
     ad, _ = load_agent(a.agent)
     if ad["harness"] != a.harness:
         die(2, f"oss: {a.agent} is joined as {ad['harness']}, not {a.harness}")

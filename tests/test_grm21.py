@@ -1,5 +1,6 @@
 """GRM-21 / GRM-73: -v, -V and --version are the same; reserved generic agent names are refused (exit 2)."""
-import io, sys, unittest, contextlib
+import contextlib, io, json, os, sys, tempfile, unittest
+from unittest import mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -40,6 +41,30 @@ class Version(unittest.TestCase):
 
 class ReservedNames(unittest.TestCase):
     RESERVED = ("agent", "name", "my-agent", "test", "example", "Agent", "TEST", "<agent>", " Test ")
+
+    def setUp(self):   # never read the developer's real ~/.oss
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.ossh = Path(self.tmp.name) / "oss"
+        env = mock.patch.dict(os.environ, {"OSS_HOME": str(self.ossh)})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def test_an_agent_joined_before_the_name_was_reserved_can_still_be_doctored_and_run(self):
+        d = self.ossh / "agents" / "test"
+        d.mkdir(parents=True)
+        (d / "agent.json").write_text(json.dumps({"name": "test", "harness": "claude"}))
+        # the name check passes and control reaches the agent's own doctor / launch (stubbed: this tests only the gate)
+        with mock.patch.object(cli, "_doctor_agent", return_value=0) as doc:
+            rc, _, err = invoke("doctor", "--agent", "test")
+        self.assertEqual((rc, doc.call_count), (0, 1), err)
+        with mock.patch.object(cli, "load_agent", side_effect=SystemExit(7)) as load:
+            rc, _, err = invoke("run", "claude", "--agent", "test")
+        self.assertEqual((rc, load.call_count), (7, 1), err)
+        self.assertNotIn("reserved placeholder name", err)
+        rc, _, err = invoke("join", "--harness", "claude", "--agent", "test")   # a new join is still refused
+        self.assertEqual(rc, 2)
+        self.assertIn("reserved placeholder name", err)
 
     def test_join_and_doctor_refuse_each_with_exit_2_and_a_suggestion(self):
         for n in self.RESERVED:
