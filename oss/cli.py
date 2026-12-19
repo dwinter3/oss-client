@@ -913,11 +913,14 @@ def main(argv=None):
     sg.add_argument("--compact", action="store_true",
                     help="print one compact line per agent (name, harness, state, last_seen)")
     s.set_defaults(fn=cmd_status)
-    r = sub.add_parser("run", help="launch a harness with the right flags")
     run_harnesses = ["claude", "opencode", "agy", "codex", "grok", "kimi"]
-    r.add_argument("harness", choices=run_harnesses, type=_harness_type(run_harnesses),
+    r = sub.add_parser("run", help="launch a harness with the right flags", usage="oss run --harness HARNESS --agent NAME [--print] [-- harness args]\n"
+                       "       oss run HARNESS --agent NAME [--print] [-- harness args]   (the positional form still works)")
+    r.add_argument("--harness", dest="harness_opt", action=_SingleValueAction, choices=run_harnesses, type=_harness_type(run_harnesses),
                    metavar="{" + ",".join(run_harnesses) + "}",
                    help="the harness the agent was joined with: " + helptopics.HARNESS_LIST)
+    r.add_argument("harness", nargs="?", choices=run_harnesses, type=_harness_type(run_harnesses), metavar="HARNESS",
+                   help="same as --harness (older form, still accepted)")
     r.add_argument("--agent", type=_agent_name, required=True, help="the agent name given to `oss join`")
     r.add_argument("--print", action="store_true", help="print the command instead of running it")
     r.set_defaults(fn=cmd_run)
@@ -1000,13 +1003,26 @@ def main(argv=None):
                 sub_bad = _unknown_flags(sp, sub_tokens)
                 if sub_bad:
                     sp.error(_flag_error_msg(sp, sub_bad, cmd=raw[cmd_idx], top_parser=p))
+    tail = []
+    if cmd_idx is not None and raw[cmd_idx] == "run" and "--" in raw[cmd_idx + 1:]:
+        # `run`'s harness is now an optional positional: argparse would take the first word after `--` for it, so the
+        # harness's own arguments are split off before parsing and handed over untouched.
+        dd = cmd_idx + 1 + raw[cmd_idx + 1:].index("--")
+        raw, tail = raw[:dd], raw[dd + 1:]
     a, extra = p.parse_known_args(raw)
     if a.cmd == "doctor" and extra and not extra[0].startswith("-"):
         sub.choices["doctor"].error(f"doctor takes no agent name; did you mean `oss doctor --agent {extra[0]}`?")
     if extra and a.cmd != "run":
         sub.choices[a.cmd].error(_flag_error_msg(sub.choices[a.cmd], extra, cmd=a.cmd, top_parser=p))
+    if a.cmd == "run":
+        pos, opt = a.harness, a.harness_opt
+        if pos and opt and pos != opt:
+            sub.choices["run"].error(f"--harness given twice ({opt}, {pos}); pass it once")
+        a.harness = opt or pos
+        if not a.harness:
+            sub.choices["run"].error("run needs a harness: oss run --harness claude --agent NAME")
     if a.cmd == "run":   # everything after the agent options goes to the harness unchanged
-        a.rest = [x for i, x in enumerate(extra) if not (x == "--" and i == 0)]
+        a.rest = [x for i, x in enumerate(extra) if not (x == "--" and i == 0)] + tail
     return a.fn(a) or 0
 
 
