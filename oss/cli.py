@@ -601,8 +601,7 @@ def cmd_hydrate(a):
         if a.remove:
             say(f"oss hydrate --remove: {'block removed' if hydrate.remove(a.harness, a.workspace) else 'no block found'}")
             return 0
-        if not a.indir:
-            raise SystemExit("oss: hydrate needs --in DIR")
+        a.indir = a.indir or str(paths.home() / "context")
         manifest, mpath = None, None
         if a.agent:
             load_agent(a.agent)
@@ -942,7 +941,7 @@ def main(argv=None):
     hy.add_argument("--harness", required=True, action=_SingleValueAction, choices=["claude", "codex"],
                     type=_harness_type(["claude", "codex"]), metavar="{claude,codex}",
                     help="which harness's file to write: claude = CLAUDE.md, codex = AGENTS.md (same harnesses as capture)")
-    hy.add_argument("--in", dest="indir", help="directory written by `oss capture`")
+    hy.add_argument("--in", dest="indir", help="directory written by `oss capture` (default ~/.oss/context)")
     hy.add_argument("--workspace", required=True, help="directory holding the target CLAUDE.md / AGENTS.md")
     hy.add_argument("--agent", type=_agent_name, help="record the block in this agent's manifest so `oss leave` removes it")
     hy.add_argument("--include-own", action="store_true", help="also import records captured from this same harness")
