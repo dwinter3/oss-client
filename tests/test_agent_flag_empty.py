@@ -53,7 +53,7 @@ class EmptyAgent(Env):
         self.assertIn("oss doctor t-ok", out)
         rc, out, _ = self.run_cli("run", "--harness", "claude", "--agent", "t-ok", "--print")
         self.assertEqual(rc, 0)
-        self.assertEqual(self.run_cli("doctor")[0] in (0, 1), True)
+        self.assertIn(self.run_cli("doctor")[0], (0, 1))
         self.assertEqual(self.run_cli("leave", "--agent", "t-ok")[0], 0)
 
     def test_existing_name_rules_still_apply_after_the_validator(self):
