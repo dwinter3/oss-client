@@ -61,7 +61,7 @@ class PlaceholderNameTests(unittest.TestCase):
         for argv in cases:
             with self.subTest(argv=argv):
                 rc, _out, err = invoke(*argv)
-                self.assertEqual(rc, 1)
+                self.assertEqual(rc, 2)
                 self.assertIn("placeholder", err)
                 self.assertIn("lane-7", err)
                 self.assertNotIn("not joined", err)
