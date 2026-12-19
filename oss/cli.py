@@ -1228,7 +1228,8 @@ def main(argv=None):
                     type=_harness_type(["claude", "codex"]), metavar="{claude,codex}",
                     help="which harness's file to write: claude = CLAUDE.md, codex = AGENTS.md (same harnesses as capture)")
     hy.add_argument("--in", dest="indir", help="directory written by `oss capture` (default ~/.oss/context)")
-    hy.add_argument("--workspace", required=True, help="directory holding the target CLAUDE.md / AGENTS.md")
+    hy.add_argument("--workspace", required=True, help="existing directory holding the target CLAUDE.md / AGENTS.md; "
+                    "it is never created: a path that does not exist, or is a file, is an error (exit 2) and nothing is written")
     hy.add_argument("--agent", type=_agent_name, help="record the block in this agent's manifest so `oss leave` removes it")
     hy.add_argument("--include-own", action="store_true", help="also import records captured from this same harness")
     hy.add_argument("--remove", action="store_true", help="remove the block instead")

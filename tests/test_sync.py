@@ -480,6 +480,79 @@ class TestCli(T):
         self.assertEqual(err2.getvalue(), "")
         self.assertIn(": unchanged;", out2.getvalue())
 
+    def _hydrate(self, *argv):
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            try:
+                rc = cli.main(list(argv))
+            except SystemExit as e:                                 # --help exits through argparse
+                rc = e.code
+        return rc, out.getvalue(), err.getvalue()
+
+    def _capture(self):
+        home, cws = claude_home(self.root)
+        cap = self.root / "cap"
+        capture.capture("claude", cap, user_home=home, workspace=cws)
+        return cap
+
+    def test_grm80_nonexistent_workspace_is_an_error_and_nothing_is_written(self):
+        cap = self._capture()
+        before = sorted(p.name for p in self.root.iterdir())
+        ws = self.root / "nonexistent"
+        for harness in ("claude", "codex"):
+            rc, out, err = self._hydrate("hydrate", "--harness", harness, "--in", str(cap), "--workspace", str(ws))
+            self.assertEqual((rc, out), (2, ""), err)
+            self.assertEqual(err.strip(), f"oss: workspace {ws} does not exist; nothing was written")
+            self.assertNotIn("unchanged", err)
+        self.assertFalse(ws.exists())                               # never created
+        self.assertEqual(sorted(p.name for p in self.root.iterdir()), before)
+
+    def test_grm80_workspace_that_is_a_file_is_an_error_and_the_file_is_untouched(self):
+        cap = self._capture()
+        f = self.root / "afile"
+        f.write_text("keep me")
+        rc, out, err = self._hydrate("hydrate", "--harness", "claude", "--in", str(cap), "--workspace", str(f))
+        self.assertEqual((rc, out), (2, ""))
+        self.assertEqual(err.strip(), f"oss: workspace {f} is not a directory; nothing was written")
+        self.assertEqual(f.read_text(), "keep me")
+
+    def test_grm80_remove_names_a_missing_workspace_instead_of_saying_no_block(self):
+        ws = self.root / "nonexistent"
+        rc, out, err = self._hydrate("hydrate", "--harness", "claude", "--workspace", str(ws), "--remove")
+        self.assertEqual((rc, out), (2, ""))
+        self.assertIn(f"workspace {ws} does not exist", err)
+        self.assertNotIn("no block found", err)
+        existing = self.root / "there"
+        existing.mkdir()
+        rc, out, _ = self._hydrate("hydrate", "--harness", "claude", "--workspace", str(existing), "--remove")
+        self.assertEqual((rc, "no block found" in out), (0, True))     # an existing workspace behaves as before
+
+    def test_grm80_bad_in_is_still_reported_first_and_an_existing_workspace_is_unchanged(self):
+        ws = self.root / "target"
+        ws.mkdir()
+        rc, _, err = self._hydrate("hydrate", "--harness", "claude", "--in", str(self.root / "missing"), "--workspace", str(self.root / "nonexistent"))
+        self.assertEqual(rc, 2)
+        self.assertIn("--in ", err)
+        self.assertNotIn("workspace", err)
+        cap = self._capture()
+        rc, out, err = self._hydrate("hydrate", "--harness", "codex", "--in", str(cap), "--workspace", str(ws))
+        self.assertEqual((rc, err), (0, ""))
+        self.assertIn("AGENTS.md: written;", out)
+        self.assertTrue((ws / "AGENTS.md").exists())
+        self.assertIn(": unchanged;", self._hydrate("hydrate", "--harness", "codex", "--in", str(cap), "--workspace", str(ws))[1])
+
+    def test_grm80_help_says_the_workspace_must_exist(self):
+        rc, out, _ = self._hydrate("hydrate", "--help")
+        flat = " ".join(out.split())
+        self.assertIn("existing directory", flat)
+        self.assertIn("never created", flat)
+        self.assertIn("is an error (exit 2) and nothing is written", flat)
+
+    def test_grm80_library_check(self):
+        with self.assertRaises(hydrate.MissingInputError):
+            hydrate.check_workspace(self.root / "nope")
+        hydrate.check_workspace(self.root)                          # an existing directory passes
+
     def test_hydrate_library_raises_value_error_for_a_missing_dir(self):
         with self.assertRaises(hydrate.MissingInputError) as e:
             hydrate.hydrate("claude", self.root / "nope", self.root)
