@@ -77,12 +77,39 @@ def target_path(harness, workspace):
     return Path(workspace) / TARGET[harness]
 
 
+class MissingInputError(ValueError):
+    """Raised when --in does not exist or is not a directory."""
+
+
+class EmptyCaptureError(ValueError):
+    """Raised when --in exists as a directory but contains no capture objects."""
+
+
+def has_capture_data(indir):
+    """True when `indir` contains at least one captured object (<scope>/<harness>/<type>/<yyyy>/<id>.json.enc)."""
+    return any(Path(indir).glob("*/*/*/*/*.json.enc"))
+
+
+def _suggest_capture_dir(indir):
+    p = Path(indir)
+    parent = p.parent
+    if parent.is_dir():
+        try:
+            for child in sorted(parent.iterdir()):
+                if child != p and child.is_dir() and has_capture_data(child):
+                    return str(child)
+        except OSError:
+            pass
+    return "the --out directory written by `oss capture`"
+
+
 def hydrate(harness, indir, workspace, manifest=None, include_own=False):
     if harness not in TARGET:
         raise ValueError(f"hydrate supports claude and codex in this build, not {harness!r}")
     if not Path(indir).is_dir():   # a wrong import path must not look like "0 records, unchanged"
-        what = "is not a directory" if Path(indir).exists() else "does not exist"
-        raise ValueError(f"--in {indir}: {what}; pass the directory written by `oss capture`")
+        raise MissingInputError(f"--in {indir}: no such directory")
+    if not has_capture_data(indir):
+        raise EmptyCaptureError(f"no capture data found in {indir}; did you mean {_suggest_capture_dir(indir)}?")
     body, stats = render(load_records(indir), harness, include_own)
     path = target_path(harness, workspace)
     changed = False

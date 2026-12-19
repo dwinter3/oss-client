@@ -553,6 +553,12 @@ def cmd_hydrate(a):
         s = hydrate.hydrate(a.harness, a.indir, a.workspace, manifest, include_own=a.include_own)
         if mpath:
             files.atomic_write(mpath, json.dumps(manifest, indent=2) + "\n", 0o600)
+    except hydrate.MissingInputError as e:
+        err(f"oss: {e}")
+        return 2
+    except hydrate.EmptyCaptureError as e:
+        err(f"oss: {e}")
+        return 1
     except (ValueError, NotImplementedError) as e:
         raise SystemExit(f"oss: {e}")
     say(f"oss hydrate ({a.harness}) -> {s['file']}: {'written' if s['changed'] else 'unchanged'}; "
