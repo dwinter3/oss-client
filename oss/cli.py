@@ -520,13 +520,51 @@ def cmd_run(a):
 
 # --------------------------------------------------------------------------- capture / hydrate
 
+def _capture_source_hint(harness, user_home=None):
+    home = Path(user_home or os.path.expanduser("~"))
+    src = home / f".{harness}"
+    s, h = str(src), str(home).rstrip(os.sep)
+    if s == h or s.startswith(h + os.sep):
+        return "~" + s[len(h):]
+    return _redact_home(src)
+
+
 def cmd_capture(a):
     from .sync import capture
+    if a.since:
+        try:
+            cutoff = capture.parse_since(a.since)
+        except ValueError as e:
+            raise SystemExit(f"oss: {e}")
+        now_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        if cutoff and cutoff > now_iso:
+            print(f"oss capture: --since {a.since} is in the future", file=sys.stderr)
+            return 2
+    out_dir = Path(a.out)
+    had_dir = out_dir.exists()
+    summary_path = out_dir / "summary.json"
+    prev_summary = summary_path.read_text(encoding="utf-8") if summary_path.is_file() else None
     try:
         s = capture.capture(a.harness, a.out, user_home=a.user_home, scope=a.scope, since=a.since, full=a.full,
                             agent=a.agent, projects=a.project, workspace=a.workspace, alg=a.alg)
     except (ValueError, NotImplementedError) as e:
         raise SystemExit(f"oss: {e}")
+    if sum(s["records_total"].values()) == 0:
+        if prev_summary is None:
+            summary_path.unlink(missing_ok=True)
+            if not had_dir:
+                try:
+                    out_dir.rmdir()
+                except OSError:
+                    pass
+        else:
+            files.atomic_write(summary_path, prev_summary, 0o600)
+        if a.since and s.get("skipped_by_since", 0) > 0:
+            print(f"oss capture: 0 records captured: nothing newer than {a.since}", file=sys.stderr)
+        else:
+            src = _capture_source_hint(a.harness, a.user_home)
+            print(f"oss capture: 0 records captured: no {a.harness} history found under {src}", file=sys.stderr)
+        return 1
     say(f"oss capture ({a.harness}, scope={s['scope']}{', full text' if s['full'] else ', summaries'}) -> {a.out}")
     for t, n in s["records_total"].items():
         say(f"  {t}: {n} ({s['records_added'][t]} new)")
