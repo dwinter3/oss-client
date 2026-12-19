@@ -5,7 +5,8 @@ LEAVE_HELP = "stop using OSS for one agent: undo its harness config edits, remov
 LEAVE_DESCRIPTION = ("Undo `oss join` for one agent: the harness config edits join made are reverted, the daemon drop-in is removed and the "
                      "daemon told to reload, the agent's hub binding is revoked, and ~/.oss/agents/NAME is deleted. When the last Claude "
                      "agent leaves, the oss marketplace is also removed from Claude Code. The oss client itself stays installed, and your "
-                     "daemon is not stopped or restarted.")
+                     "daemon is not stopped or restarted. `oss leave --all` does this for every agent joined on this machine (it asks first unless --yes, and "
+                     "exits 1 if any agent could not be removed).")
 UNINSTALL_HELP = "remove the oss client from this machine: unbind agents, then delete the managed venv, shim, ~/.oss state and OSS service files"
 UNINSTALL_DESCRIPTION = ("Remove oss from this machine. First each joined agent is unbound on the hub (as `oss leave` does); then these, and nothing else, "
                          "are deleted: $OSS_HOME (default ~/.oss), ~/.local/share/oss, ~/.local/bin/oss when it points there, LaunchAgents named "
@@ -33,7 +34,7 @@ SELF_INSTALL_DESCRIPTION = ("Install a downloaded oss_client wheel into a versio
                             "oss and oss-shim symlinks to it. Use this for the first install from a downloaded wheel; use `oss update` for later upgrades.")
 COMMON_OPTIONS = ("Common options (run `oss <command> --help` for all of them):\n"
                   "  join    --harness H --agent NAME [--scope S] [--workspace DIR] [--daemon-config FILE] [--dry-run]\n"
-                  "  leave   --agent NAME [--keep-binding]\n"
+                  "  leave   --agent NAME [--keep-binding]   (or --all [--yes] for every agent)\n"
                   "  run     --harness H --agent NAME [--print] [-- harness args]\n"
                   "  doctor  [--agent NAME] [--json]\n"
                   "  uninstall [--dry-run] [--yes] [--keep-agents] [--purge]\n"
