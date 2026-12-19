@@ -357,6 +357,15 @@ def _redact_home(text):
     return s
 
 
+def _machine_checks():
+    """What `oss doctor` can say with no agent joined. Informational: none of these is a failure, so the exit code stays 0."""
+    cfg = paths.global_config().get("daemon_config")
+    found = [n for n, m in sorted(registry().items()) if shutil.which(m.binary()[0])]
+    return [("oss home", "ok", f"{_redact_home(paths.home())} ({'exists' if paths.home().is_dir() else 'not created yet'})"),
+            ("daemon config", "ok", _redact_home(cfg) if cfg else "none remembered yet; the first `oss join` needs --daemon-config"),
+            ("harnesses found", "ok" if found else True, ", ".join(found) or "none on PATH (install one, e.g. Claude Code)")]
+
+
 def cmd_doctor(a):
     if a.agent:
         reject_placeholder_name(a.agent)
@@ -376,7 +385,7 @@ def cmd_doctor(a):
     root = paths.home() / "agents"
     names = sorted(p.name for p in root.iterdir() if (p / "agent.json").is_file()) if root.is_dir() else []
     if a.json:
-        checks = []
+        checks = [{"name": x, "ok": True, "detail": d} for x, _, d in _machine_checks()] if not names else []
         for n in names:
             for x, o, d in doctor_checks(n):
                 checks.append({"agent": n, "name": x, "ok": o is not False, "detail": _redact_home(d)})
@@ -389,8 +398,11 @@ def cmd_doctor(a):
             "ok": ok,
         }, indent=2))
         return 0 if ok else 1
-    say(f"oss {__version__} home={paths.home()} agents={names or 'none'}")
+    say(f"oss {__version__} home={_redact_home(paths.home())} agents={names or 'none'}")
     rc = 0
+    if not names:
+        _print_checks("-", _machine_checks())
+        say("  no agents joined; nothing to check per agent. Run `oss join --help` to add one.")
     for n in names:
         rc |= _doctor_agent(n)
     return rc
@@ -398,6 +410,7 @@ def cmd_doctor(a):
 
 # --------------------------------------------------------------------------- status / run
 
+_NO_AGENTS_STATUS = "no agents joined on this machine; run `oss join --help` to add one"
 _STATUS_NO_AGENTS_HINT = "No agents joined on this machine. Run `oss join --harness <harness> --agent <name>` to add one."
 
 
@@ -482,13 +495,13 @@ def cmd_status(a):
         return 0
     if getattr(a, "compact", False):
         if not payload["agents"]:
-            say("no agents joined (run `oss join --harness <harness> --agent <name>`)")
+            say(_NO_AGENTS_STATUS)
             return 0
         for ag in payload["agents"]:
             say(f"{ag['name']}\t{ag['harness']}\t{ag['state']}\t{ag['last_seen'] or '-'}")
         return 0
     if not agents_raw:
-        say("no agents joined (run `oss join --harness <harness> --agent <name>`)")
+        say(_NO_AGENTS_STATUS)
         return 0
     for ad in agents_raw:
         say(f"{ad['name']}\t{ad['harness']}\t{ad['scope']}\t{ad['workspace']}")
