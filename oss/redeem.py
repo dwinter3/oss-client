@@ -4,7 +4,7 @@ Hidden from help until the hub can hand the client a key (ONBOARD-02j). What the
 poll returns a one-hour registry join bearer that must not be used as a mailbox credential, so this build DISCARDS it unread and
 exits 1. Nothing is ever written to disk by this module, and neither the device code nor any token is printed or logged.
 
-Contract (agent-bridge docs/openapi.yaml): POST /v1/install/redeem {code} -> 201 {tenant, device:{device_id, device_code, user_code,
+Contract (hosted service API): POST /v1/install/redeem {code} -> 201 {tenant, device:{device_id, device_code, user_code,
 verification_uri, expires_at, interval}}; errors 400/403/404/409/410/429/503. POST /v1/join/poll {tenant, device_id, device_code}
 -> 200 {state: pending|authorized, interval?, access_token?}; 429 slow_down, 423 locked, 410 expired, 409 consumed."""
 import json, os, re, time

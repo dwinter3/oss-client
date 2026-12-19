@@ -1,6 +1,6 @@
 """`oss uninstall` and `oss devices`.
 
-uninstall: a Python port of the anchored set in agent-bridge cloud/install/uninstall.sh (that script is not shipped in
+uninstall: a Python port of the anchored set of the hosted installer uninstall script (that script is not shipped in
 the client wheel and must not be fetched and piped to a shell, so the same set is reimplemented here). Only these are
 ever touched, each only when it is a plain file or directory (never a symlink to somewhere else):
 
