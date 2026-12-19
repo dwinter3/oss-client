@@ -30,11 +30,15 @@ class Env(unittest.TestCase):
                          f'[ "$1 $2 $3" = "plugin marketplace list" ] && echo "oss"\n'
                          f'[ "$1 $2" = "plugin list" ] && echo "oss@oss"\nexit 0\n')
             f.chmod(0o755)
+        (self.ossh / "state.json").write_text('{"current": "0", "previous": []}')   # a managed install, so doctor's install checks are ok
+        (self.ossh / "versions" / "0" / "venv" / "bin").mkdir(parents=True)
+        (self.ossh / "versions" / "0" / "venv" / "bin" / "oss").write_text("#!/bin/sh\n")
+        (self.ossh / "bin" / "oss").symlink_to(self.ossh / "versions" / "0" / "venv" / "bin" / "oss")
         (self.ossh / "bin" / "oss-shim").write_text("#!/bin/sh\n")
         (self.ossh / "bin" / "oss-shim").chmod(0o755)
         (self.ossh / "marketplace" / ".claude-plugin").mkdir(parents=True)
         (self.ossh / "marketplace" / ".claude-plugin" / "marketplace.json").write_text("{}")
-        self.env = {"OSS_HOME": str(self.ossh), "PATH": f"{self.bin}:{os.environ['PATH']}"}
+        self.env = {"OSS_HOME": str(self.ossh), "PATH": f"{self.bin}:{self.ossh / 'bin'}:{os.environ['PATH']}"}
         old = {k: os.environ.get(k) for k in self.env}
         os.environ.update(self.env)
         self.addCleanup(lambda: [os.environ.pop(k, None) if v is None else os.environ.__setitem__(k, v) for k, v in old.items()])

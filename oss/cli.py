@@ -3,6 +3,7 @@ import argparse, difflib, json, os, re, shutil, subprocess, sys, time
 from pathlib import Path
 
 from . import __version__, bridged, files, paths
+from . import diag
 from . import helptext as helptopics   # not `helptext`: main() has a loop variable of that name
 from .daemonclient import ask
 from .harness import Ctx, registry, version_of
@@ -363,8 +364,8 @@ def mod_claude_allow():
 def _print_checks(name, checks):
     bad = 0
     for check, ok, detail in checks:
-        mark = "ok  " if ok is True else ("note" if ok == "ok" else "FAIL")
-        bad += ok is False
+        mark = "ok  " if ok is True else ("note" if ok == "ok" else ("WARN" if ok == "warn" else "FAIL"))
+        bad += ok is False or ok == "warn"
         say(f"  [{mark}] {check}: {detail}")
     return bad
 
@@ -400,7 +401,7 @@ def cmd_doctor(a):
         reject_placeholder_name(a.agent, joined_ok=True)
         if a.json:
             raw = doctor_checks(a.agent)
-            checks = [{"name": x, "ok": o is not False, "detail": _redact_home(d)} for x, o, d in raw]
+            checks = [_check_json(x, o, d) for x, o, d in raw]
             ok = all(c["ok"] for c in checks)
             say(json.dumps({
                 "version": __version__,
@@ -411,13 +412,13 @@ def cmd_doctor(a):
             }, indent=2))
             return 0 if ok else 1
         return _doctor_agent(a.agent)
-    root = paths.home() / "agents"
-    names = sorted(p.name for p in root.iterdir() if (p / "agent.json").is_file()) if root.is_dir() else []
+    names = _joined_names()
+    machine = _doctor_machine_checks(names)
     if a.json:
-        checks = [{"name": x, "ok": True, "detail": d} for x, _, d in _machine_checks()] if not names else []
+        checks = [_check_json(x, o, d) for x, o, d in machine]
         for n in names:
             for x, o, d in doctor_checks(n):
-                checks.append({"agent": n, "name": x, "ok": o is not False, "detail": _redact_home(d)})
+                checks.append(_check_json(x, o, d, agent=n))
         ok = all(c["ok"] for c in checks)
         say(json.dumps({
             "version": __version__,
@@ -428,13 +429,37 @@ def cmd_doctor(a):
         }, indent=2))
         return 0 if ok else 1
     say(f"oss {__version__} home={_redact_home(paths.home())} agents={names or 'none'}")
-    rc = 0
+    bad = _print_checks("-", machine)
     if not names:
-        _print_checks("-", _machine_checks())
-        say("  no agents joined; nothing to check per agent. Run `oss join --help` to add one.")
+        say(f"  no agents joined; nothing to check per agent. Next: `{diag.JOIN_HINT}` (see `oss join --help`).")
+        say("  result: green" if not bad else f"  result: {bad} problem(s)")
+        return 1 if bad else 0
+    rc = 1 if bad else 0
     for n in names:
         rc |= _doctor_agent(n)
     return rc
+
+
+def _joined_names():
+    root = paths.home() / "agents"
+    return sorted(p.name for p in root.iterdir() if (p / "agent.json").is_file()) if root.is_dir() else []
+
+
+def _check_json(name, ok, detail, agent=None):
+    c = {"name": name, "status": diag.status_of(ok), "ok": diag.status_of(ok) == "ok", "detail": _redact_home(detail)}
+    if agent:
+        c = {"agent": agent, **c}
+    return c
+
+
+def _doctor_machine_checks(names):
+    raws = [paths.read_json(paths.agent_dir(n) / "agent.json") or {"name": n} for n in names]
+    out = diag.install_checks(bool(names), __version__, _redact_home)
+    out += diag.daemon_hub_checks(bool(names), ask, socket_of, _redact_home, bridged.Api) if not names else []
+    out.append(diag.joined_check(raws))
+    if not names:
+        out += _machine_checks()[2:]   # harnesses found
+    return out
 
 
 # --------------------------------------------------------------------------- status / run
@@ -913,6 +938,26 @@ def cmd_devices(a):
     return uninstall.cmd_devices(a, say, err)
 
 
+def cmd_whoami(a):
+    _, agents_raw = _status_snapshot()
+    rows = diag.whoami_rows(agents_raw, bridged, _redact_home)
+    if getattr(a, "json", False):
+        say(json.dumps({"version": __version__, "agents": rows}, indent=2))
+        return 0
+    if not rows:
+        say(_NO_AGENTS_STATUS)
+        return 0
+    for r in rows:
+        who = r["agent_id"] or "not bound on the hub (run `oss join` again)"
+        say(f"{r['agent']}\t{r['harness']}\tid={who}\ttenant={r['tenant'] or '-'}\thub={r['hub'] or '-'}")
+    return 0
+
+
+def cmd_who(a):
+    err(diag.WHO_POINTER)
+    return 2
+
+
 def cmd_help(a):
     if a.topic:
         if a.topic in helptopics.TOPICS:
@@ -961,7 +1006,7 @@ def main(argv=None):
     l.add_argument("--agent", type=_agent_name, required=True, help="the agent to remove, as named in `oss join` (`oss status` lists the agents joined on this machine)")
     l.add_argument("--keep-binding", action="store_true", help="keep the agent's hub binding and token file, so a later `oss join` of the same name reuses them; the harness config edits and the daemon drop-in are still undone and its settings file (agent.json) is removed")
     l.set_defaults(fn=cmd_leave)
-    d = sub.add_parser("doctor", help="health checks, nonzero exit on any failure")
+    d = sub.add_parser("doctor", help=helptopics.DOCTOR_HELP, description=helptopics.DOCTOR_DESCRIPTION)
     d.add_argument("--agent", type=_agent_name, help="check only this agent (default: every agent joined on this machine)")
     d.add_argument("--json", action="store_true", help="print the results as JSON instead of text")
     d.set_defaults(fn=cmd_doctor)
@@ -1038,6 +1083,11 @@ def main(argv=None):
     dv.add_argument("--self", action="store_true", help="allow retiring this machine's own device")
     dv.add_argument("--yes", action="store_true", help="do not ask for confirmation")
     dv.set_defaults(fn=cmd_devices)
+    wm = sub.add_parser("whoami", help=helptopics.WHOAMI_HELP, description=helptopics.WHOAMI_DESCRIPTION)
+    wm.add_argument("--json", action="store_true", help="emit JSON: {version, agents: [{agent, harness, agent_id, generation, tenant, hub, bound}]}")
+    wm.set_defaults(fn=cmd_whoami)
+    wh = sub.add_parser("who", help=helptopics.WHO_HELP, description=helptopics.WHO_DESCRIPTION)
+    wh.set_defaults(fn=cmd_who)
     u = sub.add_parser("update", help=helptopics.UPDATE_HELP)
     u.add_argument("--from", dest="source", help="install this local oss_client wheel instead of downloading a release; overrides an update pin")
     u.add_argument("--repo", default="dwinter3/oss-client", help="GitHub repository to fetch releases from (default: %(default)s)")

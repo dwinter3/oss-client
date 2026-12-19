@@ -1,5 +1,5 @@
 """GRM-05: with no agent joined, `oss status` and `oss doctor` say so plainly and point at `oss join`.
-Exit codes: both 0 (status is informational; for doctor nothing failed, matching `doctor --json` ok:true)."""
+Exit codes: status 0 (informational); doctor 1 since GRM-74 (no agents is a warn and the next command is printed)."""
 import json, os, sys, unittest  # noqa: E401
 from pathlib import Path
 
@@ -32,13 +32,14 @@ class ZeroAgents(Env):
     def test_doctor_text_lists_checks_then_says_nothing_to_check_per_agent(self):
         self.under_fake_home()
         rc, out, err = self.run_cli("doctor")
-        self.assertEqual(rc, 0)
+        self.assertEqual(rc, 1)
         self.assertNotIn("Traceback", err)
         lines = out.strip().splitlines()
         self.assertEqual(lines[0], f"oss {__version__} home=~/.oss agents=none")
-        for name in ("oss home", "daemon config", "harnesses found"):
+        for name in ("install version", "oss home", "managed venv", "shim", "PATH", "daemon config", "daemon socket", "hub", "joined agents", "harnesses found"):
             self.assertTrue(any(f"{name}:" in ln for ln in lines), name)
-        self.assertEqual(lines[-1].strip(), "no agents joined; nothing to check per agent. Run `oss join --help` to add one.")
+        self.assertIn("no agents joined; nothing to check per agent. Next: `oss join --harness HARNESS --agent NAME`", out)
+        self.assertRegex(lines[-1], r"result: \d+ problem\(s\)")
         self.assertNotIn("FAIL", out)
         self.assertIn("claude", next(ln for ln in lines if "harnesses found" in ln))     # the fake harness binaries are on PATH
 
@@ -48,8 +49,8 @@ class ZeroAgents(Env):
         rc_j, out_j, _ = self.run_cli("doctor", "--json")
         data = json.loads(out_j)
         self.assertEqual(rc_t, rc_j)
-        self.assertEqual(rc_j, 0)
-        self.assertIs(data["ok"], True)
+        self.assertEqual(rc_j, 1)
+        self.assertIs(data["ok"], False)
         self.assertEqual(data["agents"], [])
         for c in data["checks"]:
             self.assertIn(f"{c['name']}: {c['detail']}", out_t)
@@ -74,7 +75,7 @@ class ZeroAgents(Env):
         self.under_fake_home()
         os.environ["PATH"] = "/nonexistent"
         rc, out, _ = self.run_cli("doctor")
-        self.assertEqual(rc, 0)
+        self.assertEqual(rc, 1)
         self.assertIn("harnesses found: none on PATH", out)
 
     def test_with_an_agent_the_output_has_no_zero_agent_text_and_keeps_its_shape(self):
@@ -84,10 +85,11 @@ class ZeroAgents(Env):
         self.assertIn("agents=['t-one']", out)
         self.assertIn("oss doctor t-one", out)
         self.assertNotIn("harnesses found", out)
+        self.assertNotIn("no agents joined", out)
         rc_j, out_j, _ = self.run_cli("doctor", "--json")
         data = json.loads(out_j)
         self.assertEqual(data["agents"], ["t-one"])
-        self.assertTrue(data["checks"] and all(c["agent"] == "t-one" for c in data["checks"]))
+        self.assertTrue(data["checks"] and all(c.get("agent", "t-one") == "t-one" for c in data["checks"]))
         _, out_s, _ = self.run_cli("status")
         self.assertNotIn("no agents joined", out_s)
         self.assertIn("t-one", out_s)

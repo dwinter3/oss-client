@@ -15,6 +15,17 @@ DEVICES_HELP = "list or retire devices on your account (today only the web conso
 DEVICES_DESCRIPTION = ("Device management lives in the web console today: the hub accepts device list and revoke only from a signed-in console "
                        "session, so this command cannot do it and exits 2 with the console pointer. `oss devices retire ID [--self]` is accepted "
                        "so scripts get the same pointer. To drop just this machine use `oss uninstall`.")
+DOCTOR_HELP = "health checks (install, daemon, hub, agents); exit 0 only when every check is ok, 1 on any warn or fail"
+DOCTOR_DESCRIPTION = ("Always runs its checks, with or without agents: install (version, managed venv, shim, PATH), daemon config, daemon socket, "
+                      "hub reachability (no token is printed) and joined agents with their harness and binding. Each check is ok, warn or fail. "
+                      "Exit codes: 0 only when every check is ok; 1 on any warn or fail (including no agents joined yet, which prints the next "
+                      "command); 2 bad usage. --json prints {version, home, agents, checks: [{name, status, ok, detail}], ok}.")
+WHOAMI_HELP = "show the identity each joined agent runs as (agent name, hub agent id, tenant); never a token"
+WHOAMI_DESCRIPTION = ("For each agent joined on this machine, print its name, harness, the hub agent id its binding carries, the tenant from the "
+                      "daemon config and the hub host. Read from local state; nothing is sent and no token is shown. Exits 0, also with no agents.")
+WHO_HELP = "who is online (today only the web console can say; this prints where and exits 2)"
+WHO_DESCRIPTION = ("Presence lives in the web console today: the hub offers it only to a signed-in console session, so this command exits 2 with "
+                   "the console pointer. `oss status` shows this machine's own agents.")
 UPDATE_HELP = ("install a newer signed release (checksum and attestation checked, stable symlinks flipped, rolled back if it fails); "
                "--rollback returns to the previous version")
 SELF_INSTALL_HELP = "first install from a downloaded wheel into the managed venv"
@@ -27,6 +38,7 @@ COMMON_OPTIONS = ("Common options (run `oss <command> --help` for all of them):\
                   "  doctor  [--agent NAME] [--json]\n"
                   "  uninstall [--dry-run] [--yes] [--keep-agents] [--purge]\n"
                   "  devices [retire ID] [--self] [--yes]\n"
+                  "  whoami  [--json]\n"
                   "  update  [--from WHEEL] [--tag TAG] [--rollback] [--pin VERSION | --unpin]\n"
                   "  self-install --wheel WHEEL")
 
