@@ -112,12 +112,12 @@ class DryRun(Fresh):
 
 class ChecksReachableInDryRun(Fresh):
     def test_codex_and_opencode_session_checks(self):
-        # GRM-134: a dry run without --session no longer stops (a first-timer has no session id yet): it previews with a placeholder and says what a
-        # real join needs. The real join still refuses (exit 2), and so does a dry run that DOES carry a bad session.
+        # GRM-134: a dry run without --session no longer stops at an error: it prints the plan with a placeholder and says what a real join needs, and
+        # exits 2 (GRM-88: an invalid plan is not exit 0). The real join still refuses (exit 2).
         for h, word in (("codex", "needs --session <thread id>"), ("opencode", "needs --session <id>")):
             with self.subTest(harness=h):
                 rc, out, err = self.join(h, "bob-1", "--dry-run")
-                self.assertEqual((rc, err), (0, ""))
+                self.assertEqual((rc, err), (2, ""))                 # GRM-88: still not exit 0, but the plan is printed
                 self.assertIn(word, out)
                 self.assertIn("<your-session-id>", out)
                 rc, _, err = self.join(h, "bob-1")

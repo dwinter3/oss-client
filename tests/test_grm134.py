@@ -28,7 +28,7 @@ class FirstTimerDryRun(Fresh):
         self.assertIn(f"oss join (dry run): {agent} on {harness}", out)
         self.assertIn(f"plan: harness {harness}, agent {agent}", out)
         self.assertIn("workspace ~/.oss/agents/" + agent + "/workspace", out)
-        self.assertIn("daemon config: (none yet; created on first real join)", out)
+        self.assertIn("daemon config: none yet (created on first real join)", out)
         self.assertIn("hub host is not known", out)
         self.assertIn("never registers, claims or contacts the hub", out)
         self.assertIn("would write ~/.oss/agents/" + agent + "/agent.json", out)
@@ -38,8 +38,11 @@ class FirstTimerDryRun(Fresh):
     def test_repro_codex_without_config_or_session(self):
         before = tree(self.root)
         rc, out, err = self.join("codex", "sunny-side", "--dry-run")
-        self.assertEqual((rc, err), (0, ""), out)
+        self.assertEqual((rc, err), (2, ""), out)                                    # GRM-88: not a valid plan until a thread is given, but it IS shown
         self.assert_plan(out, "codex", "sunny-side")
+        self.assertIn("This plan is not valid yet: codex needs --session <thread id>", out)
+        self.assertIn("Exit 2 until you pass it", out)
+        self.assertNotIn("Exit 0 means the plan is valid", out)
         self.assertIn("note: codex needs --session <thread id>", out)
         self.assertIn("shown below as <your-session-id>", out)
         self.assertEqual(before, tree(self.root))
@@ -58,9 +61,15 @@ class FirstTimerDryRun(Fresh):
         for h, word in (("opencode", "needs --session <id>"), ("agy", "needs --conversation <id>")):
             with self.subTest(harness=h):
                 rc, out, err = self.join(h, "sunny-x", "--dry-run")
-                self.assertEqual((rc, err), (0, ""), out)
+                self.assertEqual((rc, err), (2, ""), out)
                 self.assertIn(word, out)
                 self.assertIn("<your-session-id>", out)
+
+    def test_with_a_session_the_plan_is_valid_exit_0_and_has_no_placeholder(self):
+        rc, out, err = self.join("codex", "sunny-side", "--session", "th_1", "--dry-run")
+        self.assertEqual((rc, err), (0, ""))
+        self.assertNotIn("<your-session-id>", out)
+        self.assertIn("Exit 0 means the plan is valid", out)
 
     def test_nothing_is_written_not_even_config_or_home(self):
         before = tree(self.root)
@@ -73,7 +82,7 @@ class FirstTimerDryRun(Fresh):
     def test_paths_never_show_the_absolute_home(self):
         for h in ("claude", "codex"):
             rc, out, err = self.join(h, "sunny-x", "--dry-run")
-            self.assertEqual(rc, 0)
+            self.assertEqual(rc, 0 if h == "claude" else 2)
             for text in (out, err):
                 self.assertNotIn(str(self.home), text)
                 self.assertNotIn(str(self.root), text)
