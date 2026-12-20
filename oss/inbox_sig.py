@@ -30,16 +30,28 @@ def inbox_key_path(inbox):
 
 
 def keyed_marker_path(key_path):
-    """`<inbox>.keyed`: written when a key is first made (or first seen), and kept when the key file is deleted. It is the evidence that a missing
-    key is a LOST key, not a first one. It holds no secret."""
+    """`<inbox>.keyed`, beside the key: written when a key is first made (or first seen), and kept when the key file is deleted. It is the evidence
+    that a missing key is a LOST key, not a first one. It holds no secret."""
     p = str(key_path)
     return (p[:-len(".key")] if p.endswith(".key") else p) + ".keyed"
 
 
-def _write_marker(key_path):
-    """Best effort, O_EXCL, 0600, never over an existing file or a symlink. Returns nothing: a missing marker only weakens the evidence."""
-    m = keyed_marker_path(key_path)
+def central_marker_path(key_path):
+    """The second copy, outside the agent's own directory: `<oss home>/inbox-keyed/<sha256 of the key path>` for an inbox at
+    `<oss home>/agents/NAME/inbox.jsonl`; None for any other layout. Deleting the agent directory's key (or everything beside it) leaves this."""
+    p = Path(os.path.abspath(os.path.expanduser(str(key_path))))
+    if p.parent.parent.name != "agents":
+        return None
+    return str(p.parent.parent.parent / "inbox-keyed" / hashlib.sha256(str(p).encode()).hexdigest()[:40])
+
+
+def _marker_paths(key_path):
+    return [m for m in (keyed_marker_path(key_path), central_marker_path(key_path)) if m]
+
+
+def _write_one_marker(m):
     try:
+        Path(m).parent.mkdir(parents=True, mode=0o700, exist_ok=True)
         fd = os.open(m, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     except OSError:
         return
@@ -51,13 +63,21 @@ def _write_marker(key_path):
         os.close(fd)
 
 
+def _write_marker(key_path):
+    """Best effort, O_EXCL, 0600, never over an existing file or a symlink. A missing marker only weakens the evidence."""
+    for m in _marker_paths(key_path):
+        _write_one_marker(m)
+
+
 def was_keyed(key_path):
-    """True when a key was made for this inbox before (the marker exists, even as something odd: an attacker's replacement counts as evidence too)."""
-    try:
-        os.lstat(keyed_marker_path(key_path))
-        return True
-    except OSError:
-        return False
+    """True when a key was made for this inbox before: either marker exists (even as something odd: an attacker's replacement counts as evidence too)."""
+    for m in _marker_paths(key_path):
+        try:
+            os.lstat(m)
+            return True
+        except OSError:
+            pass
+    return False
 
 
 def inbox_canon(rec):
@@ -103,14 +123,19 @@ def classify_key(path):
         key = bytes.fromhex(d["key"])
         if d.get("v") != KEY_VERSION or len(key) != 32:
             raise ValueError("shape")
-        if not was_keyed(path):
-            _write_marker(path)      # a key made before the marker existed: from now on its deletion is noticed
+        if not all(os.path.lexists(m) for m in _marker_paths(path)):
+            _write_marker(path)      # a key made before the markers existed, or one marker was lost: from now on its deletion is noticed
         return "ok", {"key": key, "legacy": d.get("legacy") if isinstance(d.get("legacy"), dict) else {}}
     except (OSError, ValueError, KeyError, TypeError):
         return "corrupt", None
 
 
-LOST_TEXT = "inbox key was removed and is not re-created on its own; its inbox is not trusted; recover with `oss recover-key --agent NAME --yes`"
+LOST_TEXT = "inbox key removed; run `oss recover-key --agent NAME --yes`"   # short on purpose: the key-unusable lines cut at 80 characters
+
+
+def lost_text(key_path):
+    """LOST_TEXT with the agent named (the directory that holds the key)."""
+    return LOST_TEXT.replace("NAME", _agent_of(key_path))
 
 
 def read_inbox_key(path):
@@ -120,7 +145,8 @@ def read_inbox_key(path):
     if kind == "absent":
         return None
     if kind == "lost":
-        raise InboxKeyLost(LOST_TEXT)
+        log_refused(path)
+        raise InboxKeyLost(lost_text(path))
     if kind == "unreadable":
         raise InboxKeyError(f"inbox key unreadable: {payload}") from None
     if kind == "mode":
@@ -378,6 +404,7 @@ def _carries_mac(path):
 
 
 def _agent_of(inbox):
+    """The agent name: the name of the directory that holds the inbox (and its key)."""
     return Path(os.path.expanduser(str(inbox))).parent.name or "NAME"
 
 
@@ -439,15 +466,33 @@ def ensure_inbox_key(inbox, pull_inbox=None):
     return _create_new(path, inbox, pull_inbox or _pull_beside(inbox), lost=(kind == "lost"))
 
 
+def log_refused(key_path):
+    """One rate-limited `inbox-key-recreate-refused` line (per key path, at most once per REFUSE_LOG_EVERY seconds): the agent and the recovery command.
+    Called wherever a lost key is met: creation, the readers and the daemon, so the line is there whichever notices first."""
+    now = _CLOCK()
+    if now - _REFUSED_AT.get(key_path, -1e18) >= REFUSE_LOG_EVERY:
+        _REFUSED_AT[key_path] = now
+        agent = _agent_of(key_path)
+        _say("inbox-key-recreate-refused", agent=agent, recover=f"oss recover-key --agent {agent} --yes")
+
+
+def inbox_key_preflight(inbox, pull_inbox=None):
+    """`oss join` calls this before it writes anything: raises InboxKeyLost when the key is lost and an inbox file has bytes (a read-only check)."""
+    path = inbox_key_path(inbox)
+    kind, _ = classify_key(path)
+    if kind in ("absent", "lost"):
+        pull = pull_inbox or _pull_beside(inbox)
+        if (kind == "lost" or _carries_mac(inbox) or _carries_mac(pull)) and _nonempty(inbox, pull):
+            log_refused(path)
+            raise InboxKeyLost(lost_text(path))
+
+
 def _create_new(path, inbox, pull, lost):
     prior = lost or was_keyed(path) or _carries_mac(inbox) or _carries_mac(pull)
     if prior:
         if _nonempty(inbox, pull):
-            now = _CLOCK()
-            if now - _REFUSED_AT.get(path, -1e18) >= REFUSE_LOG_EVERY:
-                _REFUSED_AT[path] = now
-                _say("inbox-key-recreate-refused", agent=_agent_of(inbox), recover=f"oss recover-key --agent {_agent_of(inbox)} --yes")
-            raise InboxKeyLost(LOST_TEXT)
+            log_refused(path)
+            raise InboxKeyLost(lost_text(path))
         made = _create_key(path, {})
         _say("inbox-key-recreated", agent=_agent_of(inbox))
         return made

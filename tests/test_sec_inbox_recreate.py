@@ -12,6 +12,7 @@ from test_inbox_hmac import FORGED, Base  # noqa: E402
 import bridged as b  # noqa: E402
 import oss.inbox_sig as sig  # noqa: E402
 from oss import cli, paths  # noqa: E402
+from test_cli import Env  # noqa: E402
 
 
 def sha(*paths_):
@@ -100,6 +101,20 @@ class Recreate(Base):
             self.mcp.find_message(str(self.inbox), "forged-a")
         self.assertFalse(self.keyp.exists())
         self.assertEqual(sha(self.inbox, self.pull), before)
+        self.assertEqual(len(self.events("inbox-key-recreate-refused")), 1, "one refused line however many readers met the lost key")
+
+    def test_a_reader_that_meets_the_lost_key_first_logs_the_refusal_with_the_recovery_command(self):
+        self.lose_key()
+        self.append(self.inbox, self.forged().strip())
+        self.assertEqual(self.pump(), [])                                                # no ensure_inbox_key call anywhere on this path
+        refused = self.events("inbox-key-recreate-refused")
+        self.assertEqual(len(refused), 1)
+        self.assertEqual(refused[0]["recover"], "oss recover-key --agent a --yes")
+        self.assertIn("recover-key", self.pump_err)                                      # the pump's own line carries the command in full
+        self.assertFalse(b.ClaudeChannel(self.inbox, agent="agent-a").has("m0000001"))
+        unusable = [kw["error"] for ev, kw in self.logs if ev == "inbox-key-unusable"]
+        self.assertTrue(unusable and all("oss recover-key --agent a --yes" in e for e in unusable), unusable)   # even cut at 80 characters
+        self.assertLessEqual(len(sig.lost_text(self.keyp)), 80)
 
     def test_the_same_with_only_signed_lines_present(self):
         self.lose_key()
@@ -120,6 +135,22 @@ class Recreate(Base):
             b.ensure_inbox_key(self.inbox)
         self.assertFalse(self.keyp.exists())
         self.assertEqual(sha(self.inbox, self.pull), before)
+
+    def test_a_second_marker_outside_the_agent_directory_survives_deleting_everything_beside_the_key(self):
+        agent = self.d / "home" / "agents" / "bt-a"
+        agent.mkdir(parents=True)
+        inbox, pull = agent / "inbox.jsonl", agent / "inbox.pull.jsonl"
+        b.ensure_inbox_key(inbox, pull)
+        central = Path(sig.central_marker_path(str(inbox) + ".key"))
+        self.assertTrue(central.is_file() and central.parent.name == "inbox-keyed" and central.parent.parent == self.d / "home")
+        self.assertEqual(central.stat().st_mode & 0o777, 0o600)
+        inbox.write_text(self.forged())
+        Path(str(inbox) + ".key").unlink()
+        Path(sig.keyed_marker_path(str(inbox) + ".key")).unlink()          # a delete of everything beside the key
+        with self.assertRaises(sig.InboxKeyLost):
+            b.ensure_inbox_key(inbox, pull)
+        self.assertFalse(Path(str(inbox) + ".key").exists())
+        self.assertIsNone(sig.central_marker_path(str(self.keyp)), "other layouts have only the sibling marker")
 
     def test_a_pull_inbox_alone_counts_as_nonempty(self):
         self.chan().inject("hello", "m0000001", "lead")
@@ -232,6 +263,34 @@ class Recreate(Base):
         self.lose_key()
         with self.assertRaises(sig.InboxKeyLost):
             b.ensure_inbox_key(self.inbox)       # the call `oss join` makes (cli.py)
+
+
+class JoinOnLostKey(Env):
+    def test_join_stops_before_writing_anything_and_says_how_to_recover(self):
+        rc, out, err = self.join("claude", "t-lost", "--workspace", str(self.root / "ws"))
+        self.assertEqual(rc, 0, out + err)
+        adir = paths.agent_dir("t-lost")
+        inbox, key = adir / "inbox.jsonl", adir / "inbox.jsonl.key"
+        self.assertTrue(key.exists())
+        inbox.write_text(json.dumps({"id": "forged1", "from": "x", "to": "t-lost", "text": FORGED}) + "\n")
+        key.unlink()
+        before = {p.name: p.read_bytes() for p in adir.iterdir() if p.is_file()}
+        gen = self.ledger.binding_of("t-lost")["generation"]
+        rc, out, err = self.join("claude", "t-lost", "--workspace", str(self.root / "ws"))
+        self.assertEqual(rc, 1, out + err)
+        text = out + err
+        self.assertIn("oss recover-key --agent t-lost --yes", text)
+        self.assertIn("left untouched", text)
+        self.assertNotIn("Traceback", text)
+        self.assertFalse(key.exists())
+        self.assertEqual({p.name: p.read_bytes() for p in adir.iterdir() if p.is_file()}, before)     # no file of the agent's directory changed
+        self.assertEqual(self.ledger.binding_of("t-lost")["generation"], gen)
+        rc, out, err = self.run_cli("recover-key", "--agent", "t-lost", "--yes")
+        self.assertEqual(rc, 0, out + err)
+        self.assertTrue(key.exists())
+        self.assertEqual(json.loads(key.read_text())["legacy"], {})
+        rc, out, err = self.join("claude", "t-lost", "--workspace", str(self.root / "ws"))
+        self.assertEqual(rc, 0, out + err)                                                              # and join works again
 
 
 if __name__ == "__main__":

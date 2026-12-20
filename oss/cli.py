@@ -255,6 +255,11 @@ def cmd_join(a):
             raise SystemExit(f"oss: {mod.binary()[0]} is not on PATH; install it first")
         if need and vtuple(ver) and vtuple(ver) < need:
             raise SystemExit(f"oss: {a.harness} {ver} is older than the supported minimum {'.'.join(map(str, need))}")
+        if spec.get("inbox_signed"):   # SEC-INBOX-RECREATE-01: a lost key with a nonempty inbox stops the join before anything is written
+            try:
+                bridged.inbox_key_preflight(ctx.inbox)
+            except bridged.InboxKeyLost as e:
+                die(1, f"oss join: {e}. The inbox was left untouched and nothing was changed.")
         try:
             h = ask(sock, {"op": "hello"})
         except OSError:
