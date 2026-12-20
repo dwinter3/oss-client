@@ -1,5 +1,5 @@
 usage: oss update [-h] [--from SOURCE] [--repo REPO] [--tag TAG] [--rollback]
-                  [--pin VERSION] [--unpin]
+                  [--pin VERSION] [--unpin] [--check] [--dry-run]
 
 options:
   -h, --help     show this help message and exit
@@ -17,3 +17,8 @@ options:
                  install VERSION
   --unpin        remove the pin set by --pin, so `oss update` installs new
                  releases again
+  --check        read-only: show installed, stable and latest-release
+                 versions, then exit (0 up to date, 1 update available, 2
+                 could not check)
+  --dry-run      read-only: show what update would download, verify and flip
+                 (with downgrade warnings), and change nothing

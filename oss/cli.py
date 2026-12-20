@@ -1299,6 +1299,10 @@ def main(argv=None):
     u.add_argument("--rollback", action="store_true", help="switch back to the previously installed version, which is kept side by side; nothing is downloaded, and it reports an error if there is no previous version")
     u.add_argument("--pin", metavar="VERSION", help="record VERSION as pinned: `oss update` then does nothing (unless --from or --tag is given) until --unpin; it does not install VERSION")
     u.add_argument("--unpin", action="store_true", help="remove the pin set by --pin, so `oss update` installs new releases again")
+    u.add_argument("--check", action="store_true", help="read-only: show installed, stable and latest-release versions, then exit "
+                   "(0 up to date, 1 update available, 2 could not check)")
+    u.add_argument("--dry-run", dest="dry_run", action="store_true", help="read-only: show what update would download, verify and flip "
+                   "(with downgrade warnings), and change nothing")
     u.set_defaults(fn=cmd_update)
     si = sub.add_parser("self-install", help=helptopics.SELF_INSTALL_HELP,
                         description=helptopics.SELF_INSTALL_DESCRIPTION)
