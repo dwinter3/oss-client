@@ -154,7 +154,7 @@ def _edit_summary(e, ctx):
     return f"would run: {e.get('what', e['type'])}"
 
 
-def _join_preview(a, mod, ctx, scope, cfg_path, sock, dropin, token_file, notes, cfg=None):
+def _join_preview(a, mod, ctx, scope, cfg_path, sock, dropin, token_file, notes, cfg=None, session_note=None):
     """`oss join --dry-run`: the harness writers run for real against a recording sandbox (files.DRY), so a join-twice conflict
     or an unreadable config is found here exactly as a real join would find it, and nothing is written."""
     name = ctx.name
@@ -175,7 +175,8 @@ def _join_preview(a, mod, ctx, scope, cfg_path, sock, dropin, token_file, notes,
         host = urllib.parse.urlparse(str((cfg or {}).get("store_api") or "")).hostname
         say(f"  daemon config: would use {_pretty(cfg_path, ctx)}" + (f"; hub {host}" if host else "; its hub host is read from it when you join"))
     else:
-        say("  daemon config: none yet, so the hub host is not known; `oss join` reads it from bridged.json (--daemon-config PATH)")
+        say("  daemon config: none yet (created on first real join), so the hub host is not known; a real `oss join` reads it from bridged.json "
+            "(--daemon-config PATH). A dry run never registers, claims or contacts the hub.")
     if (ctx.agent_dir / "agent.json").is_file():
         say(f"  {name} is already joined here; joining again refreshes it (use --replace to overwrite a differing oss entry)")
     for e in probe.manifest:
@@ -192,8 +193,16 @@ def _join_preview(a, mod, ctx, scope, cfg_path, sock, dropin, token_file, notes,
         say(f"  note: {n}")
     if not cfg_path:
         say("  " + paths.NO_DAEMON_CONFIG.replace("oss: ", "", 1))
+    if session_note:
+        # GRM-88: a plan that a real join would refuse is not exit 0. GRM-134: it is still SHOWN, so a first-timer sees what to supply.
+        say(f"  dry run: nothing was written (no changes made). This plan is not valid yet: {session_note.split(';')[0]}. Exit 2 until you pass it; "
+            "everything else above is what a real join would do.")
+        return 2
     say("  dry run: nothing was written (no changes made). Exit 0 means the plan is valid; a real join would run exactly this.")
     return 0
+
+
+PREVIEW_SESSION = "<your-session-id>"
 
 
 def cmd_join(a):
@@ -213,10 +222,16 @@ def cmd_join(a):
     workspace = Path(os.path.expanduser(a.workspace)) if a.workspace else adir / "workspace"
     manifest = paths.read_json(adir / "written.json", []) or []   # a re-join keeps the record of the first
     ctx = Ctx(name, a.harness, scope, workspace, a.session, manifest, user_home=a.user_home, replace=a.replace)
+    session_note = None
     try:
         spec = mod.adapter_spec(ctx)   # the harness's own session checks (codex thread, opencode session) need no daemon
     except ValueError as e:
-        die(2, f"oss: {e}")
+        if not (a.dry_run and not a.session):
+            die(2, f"oss: {e}")
+        # GRM-134: a first-timer previewing a join has no session id yet. The preview shows the plan with a placeholder and says what a real join needs.
+        session_note = f"{e}; shown below as {PREVIEW_SESSION}"
+        ctx.session = PREVIEW_SESSION
+        spec = mod.adapter_spec(ctx)
     try:
         cfg_path, cfg = daemon_cfg(a, remember=not a.dry_run)
     except SystemExit as e:
@@ -230,7 +245,7 @@ def cmd_join(a):
     sock = socket_of(cfg)
     exe, ver = version_of(*[mod.binary()[0]], mod.binary()[1])
     need = MIN_VERSIONS.get(a.harness)
-    notes = []
+    notes = [session_note] if session_note else []
     if a.dry_run:   # a preview never fails on what a real join would need from the machine: it says so
         if not exe:
             notes.append(f"{mod.binary()[0]} is not on PATH; a real join needs it installed first")
@@ -263,7 +278,7 @@ def cmd_join(a):
         die(1, f"oss: refusing to join {name}: {bad[1]} is not an acceptable path ({bad[0]}). "
                f"The daemon only runs absolute, non-world-writable harness binaries from $OSS_HOME/bin, the managed venv, or the one found on PATH at join time.")
     if a.dry_run:
-        return _join_preview(a, mod, ctx, scope, cfg_path, sock, dropin, token_file, notes, cfg)
+        return _join_preview(a, mod, ctx, scope, cfg_path, sock, dropin, token_file, notes, cfg, session_note)
     say(f"oss join {name} ({a.harness}, wake={mod.WAKE})")
     ask_share_logs(a, cfg_path, cfg)
     existed = (adir / "agent.json").is_file()   # a re-join must never destroy what already works
