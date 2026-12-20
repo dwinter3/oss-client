@@ -46,14 +46,7 @@ def vtuple(text):
 # --------------------------------------------------------------------------- shared lookups
 
 def daemon_cfg(args, remember=True):
-    typed = getattr(args, "daemon_config", None) or os.environ.get("OSS_DAEMON_CONFIG") or paths.global_config().get("daemon_config")
-    try:
-        path = paths.daemon_config_path(getattr(args, "daemon_config", None))
-    except SystemExit as e:
-        # GRM-135: name the path as the user gave it (home-relative if under home), not the resolved absolute path
-        if typed and str(e).startswith("oss: daemon config ") and str(e).endswith(" not found"):
-            raise SystemExit(f"oss: daemon config {_pretty(typed)} not found") from None
-        raise
+    path = paths.daemon_config_path(getattr(args, "daemon_config", None))
     cfg = json.loads(path.read_text())
     cur = paths.global_config()
     if remember and cur.get("daemon_config") != str(path):
@@ -139,16 +132,8 @@ def ask_share_logs(a, cfg_path, cfg):
 
 
 def _pretty(p, ctx=None):
-    """A path as the user would type it: ~/… under the user's home (or the harness's), $OSS_HOME/… under a custom OSS_HOME."""
-    s = str(p)
-    bases = [(str(paths.home()), "~/.oss" if str(paths.home()) == os.path.expanduser("~/.oss") else "$OSS_HOME"),
-             (os.path.expanduser("~"), "~")]
-    if ctx is not None:
-        bases.append((str(ctx.user_home), "~"))
-    for base, label in sorted(bases, key=lambda b: -len(b[0])):
-        if base and base != "/" and (s == base or s.startswith(base.rstrip("/") + "/")):
-            return label + s[len(base):]
-    return s
+    """A path as the user would type it (paths.display_path); ctx adds the harness's own home."""
+    return paths.display_path(p, user_home=ctx.user_home if ctx is not None else None)
 
 
 def _edit_summary(e, ctx):
@@ -556,27 +541,16 @@ def _doctor_agent(name, human=True):
 
 
 def _redact_home(text):
-    """Hide absolute paths. OSS_HOME and HOME keep their short forms. Anything else, including a source checkout
-    that is not under HOME, becomes `<source checkout>`. Matching HOME is not required for that."""
+    """Hide absolute paths in a block of text. OSS_HOME and HOME keep their short forms (paths.display_bases). Anything else, including a source
+    checkout that is not under HOME, becomes `<source checkout>`. Matching HOME is not required for that."""
     s = str(text)
-    bases = []
-    oss = str(paths.home())
-    if oss and oss != "/":
-        bases.append((oss, "~/.oss" if oss == os.path.expanduser("~/.oss") else "$OSS_HOME"))
+    bases = list(paths.display_bases())
     src = diag.source_checkout()
     if src is not None:
         root = src.parent
         for form in {str(root), str(root.resolve())}:
             if form and form != "/":
                 bases.append((form, "<source checkout>"))
-    homes = {str(Path.home()), os.path.expanduser("~")}
-    try:
-        homes.add(str(Path.home().resolve()))
-    except OSError:
-        pass
-    for h in homes:
-        if h and h != "/":
-            bases.append((h, "~"))
     for base, label in sorted(bases, key=lambda b: len(b[0]), reverse=True):
         if base in s:
             s = s.replace(base, label)
