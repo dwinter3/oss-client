@@ -27,6 +27,19 @@ EXIT = {
 }
 
 
+_CHOOSE = re.compile(r"\(choose from ([^)]*)\)")
+_USAGE = re.compile(r"^usage: .*?(?=^\S+ [a-z-]+: error:|\Z)", re.M | re.S)
+
+
+def canon(text):
+    """Text from argparse itself differs by Python version, so only that part is canonicalised, in the actual output AND the page:
+    (1) the `(choose from a, b)` list: newer argparse quotes each choice ('a', 'b'), older ones do not;
+    (2) the `usage:` block: its line wrapping is argparse's, so runs of whitespace in it become one space.
+    Everything else (our did-you-mean, pointer and example text, every other line) is compared exactly."""
+    text = _CHOOSE.sub(lambda m: "(choose from " + m.group(1).replace("'", "") + ")", text)
+    return _USAGE.sub(lambda m: " ".join(m.group(0).split()) + "\n", text)
+
+
 def examples():
     """[(heading, command, expected output)] from every fenced block on the page: a `$ ` line, then its output up to the next `$ ` line or the fence."""
     out, heading, in_block, cur = [], "", False, None
@@ -89,7 +102,22 @@ class DocsPin(Fresh):
                 m = re.search(r"\(exit (\d)\)", heading)
                 if m:
                     self.assertEqual(rc, int(m.group(1)), f"the heading {heading!r} states the exit code")
-                self.assertEqual(text, expected, f"output of {command!r} differs from docs/CLI-ERRORS.md")
+                self.assertEqual(canon(text), canon(expected), f"output of {command!r} differs from docs/CLI-ERRORS.md")
+
+    def test_both_argparse_spellings_of_the_choices_canonicalise_to_the_same_text(self):
+        old = "oss capture: error: argument --scope: invalid choice: 'persnal' (choose from personal, team). Did you mean 'personal'? Run 'oss capture --help'"
+        new = old.replace("(choose from personal, team)", "(choose from 'personal', 'team')")
+        self.assertNotEqual(old, new)
+        self.assertEqual(canon(old), canon(new))
+        wrapped = "usage: oss capture [-h]\n                   [--scope {personal,team}]\noss capture: error: x"
+        flat = "usage: oss capture [-h] [--scope {personal,team}]\noss capture: error: x"
+        self.assertEqual(canon(wrapped), canon(flat))
+
+    def test_a_real_wording_change_still_fails_after_canonicalising(self):
+        base = "oss capture: error: argument --scope: invalid choice: 'persnal' (choose from 'personal', 'team'). Did you mean 'personal'? Run 'oss capture --help' for all options."
+        for changed in (base.replace("Did you mean", "Maybe"), base.replace("for all options", "for every option"), base.replace("'persnal'", "'persnl'"),
+                        base.replace("'personal', 'team'", "'personal', 'group'"), base.replace(" Run 'oss capture --help'", "")):
+            self.assertNotEqual(canon(base), canon(changed), changed)
 
     def test_the_parser_extracts_blocks_with_several_examples(self):
         cmds = [c for _h, c, _o in examples()]
