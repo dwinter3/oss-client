@@ -104,6 +104,50 @@ def inbox_rec_ok(key, rec, expect_to=None):
     return not (expect_to and rec["to"] and rec["to"] != expect_to)
 
 
+# SEC-INBOX-SIZECAP-01: the longest inbox line (record JSON, without its newline) any reader will look at. One constant, shared by every reader.
+# Derivation from the hub's own limit (agent-bridge cloud/aws/lambda/handler.ts MAX_CHARS = 16000, counted by cleanText in code points):
+#   message text   16000 code points x 6 bytes   = 96,000   (worst case after the pump's json.dumps(ensure_ascii=False): a control character
+#                                                             becomes \u00XX, 6 bytes; an astral character is 4 UTF-8 bytes; quote and backslash 2)
+#   vision block   4 images (ATT_MAX) x 1500 tokens (cloud/vision/describe.py maxTokens) x 6 bytes = 36,000   (the hub appends this to the text
+#                                                             it delivers; the model's bytes per token are not bounded by the hub, so this is an allowance)
+#   envelope and record fields: the tag and summary lines, sender (64), in_reply_to (128), respond_by, the reply hint, and the record's id, from, to
+#                  (names are at most 128), at, seq, a 64-hex mac and its keys: allowance 16,384
+#   total 148,384, rounded up to the next power of two. Generous on purpose: it stops megabyte lines, not long messages.
+MAX_RECORD_BYTES = 262144
+READ_CHUNK = 65536
+
+
+def iter_lines(fh, start, end, cap=None, chunk=READ_CHUNK):
+    """Whole lines of fh between byte offsets start and end, as (line_offset, length_with_newline, line_or_None), oldest first.
+
+    A line longer than cap (default MAX_RECORD_BYTES) comes back with line None: it is measured and skipped as it is read, never held, so a
+    huge line costs at most `chunk` plus `cap` bytes of memory however long it is. A final piece with no newline yet is not returned (the writer
+    has not finished it; the caller's offset stays before it). Nothing here parses JSON or touches a key."""
+    cap = MAX_RECORD_BYTES if cap is None else cap
+    fh.seek(start)
+    pos, line_start, length, over, cur = start, start, 0, False, bytearray()
+    while pos < end:
+        piece = fh.read(min(chunk, end - pos))
+        if not piece:
+            break
+        pos += len(piece)
+        i = 0
+        while True:
+            j = piece.find(b"\n", i)
+            part = piece[i:] if j < 0 else piece[i:j]
+            length += len(part)
+            if not over:
+                if len(cur) + len(part) > cap:
+                    over, cur = True, bytearray()
+                else:
+                    cur += part
+            if j < 0:
+                break
+            yield line_start, length + 1, (None if over else bytes(cur))
+            line_start += length + 1
+            length, over, cur, i = 0, False, bytearray(), j + 1
+
+
 def classify_key(path):
     """("absent"|"unreadable"|"mode"|"corrupt"|"ok", payload). Payload is the OSError type name, the key dict, or None.
 
