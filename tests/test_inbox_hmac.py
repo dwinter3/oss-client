@@ -358,6 +358,9 @@ class JoinCreatesTheKey(Env):
         self.assertEqual((stat.S_IMODE(st.st_mode), st.st_uid), (0o600, os.getuid()))
         ad = json.loads((paths.agent_dir("agent-k") / "agent.json").read_text())
         self.assertTrue(ad["inbox_signed"])
+        # SEC-AGENT-PIN: a joined agent is pinned, so the shim only resolves for a process carrying its pin (what the harness config sets)
+        os.environ["OSS_AGENT_PIN"] = (paths.agent_dir("agent-k") / "pin").read_text().strip()
+        self.addCleanup(os.environ.pop, "OSS_AGENT_PIN", None)
         env, _ = launch.resolve_env("agent-k")
         self.assertEqual(env["AB_INBOX_SIGNED"], "1")
         spec = json.loads((self.root / "agents.d" / "agent-k.json").read_text()) if (self.root / "agents.d" / "agent-k.json").exists() else {}

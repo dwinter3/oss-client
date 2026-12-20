@@ -33,7 +33,7 @@ def write(ctx):
 
 
 def once_command(ctx):
-    return f"OSS_AGENT={ctx.name} {ctx.shim} --once"
+    return f"{ctx.env_prefix()}{ctx.shim} --once"
 
 
 def verify(ctx):
