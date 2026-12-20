@@ -53,6 +53,15 @@ class TypedPaths(Fresh):
         self.assertIn("workspace ~/ws", out)
         self.no_abs(out + err)
 
+    def test_a_hand_wired_agent_error_names_the_config_home_relative(self):
+        cfg = self.home / "b.json"
+        cfg.write_text(json.dumps({"agents": {"sunny": {}}}))
+        with self.assertRaises(SystemExit) as cm:
+            with mock.patch.object(cli, "ask", return_value=None):
+                cli.main(["join", "--harness", "claude", "--agent", "sunny", "--daemon-config", str(cfg)])
+        self.assertIn("is wired by hand in ~/b.json", str(cm.exception))
+        self.no_abs(str(cm.exception))
+
     def test_doctor_prints_home_as_a_short_form(self):
         rc, out, err = self.run_cli("doctor")
         first = out.splitlines()[0]
