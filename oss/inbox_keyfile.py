@@ -216,7 +216,7 @@ def _create_key(path, legacy):
             raise                      # anything else (EIO, EACCES, ENOSPC ...) is not "no hard links here": not masked
         # OC-KEY-LINK-FALLBACK-01: fail closed. No copy-then-rename fallback (that would lose the atomic, never-half-written publish), no key, no marker.
         _owner._say("inbox-key-create-failed", reason="link-unsupported", errno=errno.errorcode.get(e.errno, str(e.errno)))
-        raise InboxKeyError("this filesystem does not support hard links, which inbox key creation needs (" + errno.errorcode.get(e.errno, str(e.errno))
+        raise InboxKeyError("this filesystem does not support hard links (or a protected directory refused one), which inbox key creation needs (" + errno.errorcode.get(e.errno, str(e.errno))
                             + f" in {Path(path).parent}); put OSS_HOME on a local filesystem") from None
     finally:
         try:

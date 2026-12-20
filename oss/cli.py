@@ -309,7 +309,9 @@ def cmd_join(a):
             try:
                 bridged.ensure_inbox_key(ctx.inbox)   # SEC-INBOX-HMAC: owner-only key beside the inbox; the daemon signs, readers verify
             except bridged.InboxKeyError as e:       # a lost key (no preflight caught it) or a filesystem without hard links
-                die(1, f"oss join: {e}. The agent was bound but its inbox key was not made; fix this and run `oss join` again.")
+                # Not die(): the rollback below prints the exception ("oss: join failed: <this text>; rolling back"), so printing it here too said it twice.
+                # The rollback unbinds and removes what this run made, so nothing is kept.
+                raise CliExit(1, f"oss join: {e}. Nothing was kept; fix this and run `oss join` again.") from None
             say("  inbox key: set (records are signed)")
         bridged.ensure_pin(cfg_path, name, adir / "pin")   # SEC-AGENT-PIN: hash in the daemon's ledger, pin in this agent's own config
         say("  identity pin: set (only this agent's harness config carries it)")

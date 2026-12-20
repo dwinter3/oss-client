@@ -126,9 +126,17 @@ class CliSurface(Env):
         self.assertIn("does not support hard links", text)
         self.assertIn("OSS_HOME", text)
         self.assertIn("run `oss join` again", text)
+        self.assertIn("Nothing was kept", text)                       # OC-JOIN-MSG-01: join rolls back everything it made
+        self.assertIn("or a protected directory", text)               # EPERM can mean either
+        self.assertIn("EPERM in ", text)
+        self.assertNotIn("bound", text.replace("bound generation", ""), "no claim that the agent stays bound")
+        self.assertEqual(text.count("does not support hard links"), 1, "the cause is said once: the rollback line carries it, die() no longer prints it too")
         self.assertNotIn("Traceback", text)
-        key = paths.agent_dir("t-nolink") / "inbox.jsonl.key"
+        adir = paths.agent_dir("t-nolink")
+        key = adir / "inbox.jsonl.key"
         self.assertFalse(key.exists())
+        for gone in (adir, adir / "agent.json", adir / "token"):
+            self.assertFalse(gone.exists(), f"{gone.name} was rolled back")
         self.assertEqual([p.name for p in key.parent.iterdir() if ".tmp" in p.name] if key.parent.exists() else [], [], "no temp file is left behind")
         rc, out, err = self.join("claude", "t-nolink", "--workspace", str(self.root / "ws"))      # on a filesystem that works, the same join completes
         self.assertEqual(rc, 0, out + err)
