@@ -70,3 +70,6 @@ Approve an enterprise join request with POST /v1/enterprises/{ent}/requests/{hum
 and a bilateral link with POST /v1/scopes/{root}/links (both sides call it).
 Claude Code's launch dialog is confirmed in the terminal; a machine admin can pre-approve
 the oss channel plugin in Claude Code managed-settings.json (allowedChannelPlugins).
+
+Help and bug reports: https://github.com/dwinter3/oss-client/issues. Run `oss doctor --report` and paste its output;
+home paths, tokens and URLs are redacted and no message text is included.
