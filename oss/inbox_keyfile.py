@@ -136,7 +136,6 @@ def _pull_beside(inbox):
     return (p[:-len(".jsonl")] if p.endswith(".jsonl") else p) + ".pull.jsonl"
 
 
-_MAC_SCAN_MAX = 16 * 1024 * 1024
 _REFUSED_AT = {}                 # key path -> clock time of the last inbox-key-recreate-refused line
 REFUSE_LOG_EVERY = 60.0
 _CLOCK = time.monotonic          # a test replaces this
@@ -154,53 +153,39 @@ def _nonempty(*paths):
 
 _MAC_LINE_MAX = 262144           # a line longer than this is not parsed (inbox_sig.MAX_RECORD_BYTES: every reader rejects such a line anyway)
 _MAC_CHUNK = 1024 * 1024
+MAC_SCAN_HARD_CAP = 256 * 1024 * 1024   # a keyless, markerless inbox file larger than this is not scanned: it is treated as ambiguous (refused)
+_MAC_SCAN_MAX = MAC_SCAN_HARD_CAP   # the old name (inbox_sig re-exports it): files up to this size are scanned whole
 _MAC_CACHE = {}                  # (abs path, inode, size, mtime_ns) -> bool; small, cleared when it grows
 _MAC_CACHE_MAX = 256
 
 
-def _scan_mac(path, size):
-    """The uncached scan: True when a whole line in the first or the last _MAC_SCAN_MAX bytes of the file is a JSON object with a TOP-LEVEL "mac" key.
-    The head catches a signed history; the tail catches signed lines appended after a legacy prefix longer than the head window (SEC-INBOX-READPATH-NOMARKER-02).
-    A file up to twice the window is read whole. A tail window that starts inside a line skips that partial line. Streamed in 1 MiB chunks; a line over
-    _MAC_LINE_MAX bytes is skipped unparsed, and only a line containing the bytes "mac" is parsed. Never raises."""
-    windows = [(0, size)] if size <= 2 * _MAC_SCAN_MAX else [(0, _MAC_SCAN_MAX), (size - _MAC_SCAN_MAX, size)]
+def _scan_mac(path):
+    """The uncached scan: True when a whole line anywhere in the file is a JSON object with a TOP-LEVEL "mac" key. The WHOLE file is read (a signed line can sit
+    anywhere: after a legacy prefix, or before more unsigned lines), in 1 MiB chunks and in linear time: each chunk is split into lines once, the unterminated
+    rest is carried to the next chunk. Only a line containing the bytes "mac" is parsed, and a line over _MAC_LINE_MAX bytes is skipped unparsed. Never raises."""
+    discard = False                      # inside an oversize line: drop everything up to its newline
+    carry = b""
     try:
         with open(path, "rb") as fh:
-            for start, end in windows:
-                if _window_has_mac(fh, start, end):
-                    return True
+            while True:
+                chunk = fh.read(_MAC_CHUNK)
+                if not chunk:
+                    break
+                lines = (carry + chunk).split(b"\n")
+                carry = lines.pop()
+                if discard:
+                    if lines:                                  # a newline arrived: the first piece ends the oversize line
+                        lines, discard = lines[1:], False
+                    else:
+                        carry = b""                            # still inside it
+                for line in lines:
+                    if _line_has_mac(line):
+                        return True
+                if len(carry) > _MAC_LINE_MAX:
+                    carry, discard = b"", True
     except OSError:
         return False
-    return False
-
-
-def _window_has_mac(fh, start, end):
-    discard = False                      # True while inside a line that must not be parsed (the partial line a window starts in, or an oversize one)
-    if start > 0:
-        fh.seek(start - 1)
-        discard = fh.read(1) != b"\n"
-    else:
-        fh.seek(0)
-    pos, carry = start, b""
-    while pos < end:
-        chunk = fh.read(min(_MAC_CHUNK, end - pos))
-        if not chunk:
-            break
-        pos += len(chunk)
-        data = carry + chunk
-        while True:
-            i = data.find(b"\n")
-            if i < 0:
-                break
-            line, data = data[:i], data[i + 1:]
-            if discard:
-                discard = False
-            elif _line_has_mac(line):
-                return True
-        if discard or len(data) > _MAC_LINE_MAX:
-            discard, data = True, b""
-        carry = data
-    return bool(carry) and not discard and _line_has_mac(carry)
+    return not discard and bool(carry) and _line_has_mac(carry)
 
 
 def _line_has_mac(line):
@@ -214,9 +199,9 @@ def _line_has_mac(line):
 
 
 def _carries_mac(path):
-    """True when the inbox file at path holds a line that is a JSON object with a top-level "mac" key: a signed record proves a key existed.
-    Looks at the head and the tail (see _scan_mac) and caches the answer per (path, inode, size, mtime), so a poll loop or has() does not rescan an
-    unchanged file. Never raises."""
+    """True when the inbox file at path holds a line that is a JSON object with a top-level "mac" key (a signed record proves a key existed), or when the file
+    is larger than MAC_SCAN_HARD_CAP (it cannot be checked, so it is ambiguous: logged once as `inbox-key-scan-refused`, reason too-large). The answer is
+    cached per (path, inode, size, mtime), so a poll loop or has() does not rescan an unchanged file. Never raises."""
     p = os.path.abspath(os.path.expanduser(str(path)))
     try:
         st = os.stat(p)
@@ -226,7 +211,11 @@ def _carries_mac(path):
     hit = _MAC_CACHE.get(key)
     if hit is not None:
         return hit
-    found = _scan_mac(p, st.st_size)
+    if st.st_size > MAC_SCAN_HARD_CAP:
+        found = True
+        _owner._say("inbox-key-scan-refused", reason="too-large", file=os.path.basename(p), bytes=st.st_size, cap=MAC_SCAN_HARD_CAP)
+    else:
+        found = _scan_mac(p)
     if len(_MAC_CACHE) >= _MAC_CACHE_MAX:
         _MAC_CACHE.clear()
     _MAC_CACHE[key] = found

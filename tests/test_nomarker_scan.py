@@ -1,8 +1,8 @@
 """SEC-INBOX-READPATH-NOMARKER-02: with no key and no marker, a signed record (a top-level `mac`) anywhere in the inbox or pull inbox means a key existed, so every
 reader (channel pump, pull reader, oss_inbox list and by id) refuses like a lost key, and so does the daemon's delivery check. Unsigned-only histories stay delivered.
-The evidence scan (inbox_keyfile._carries_mac) reads the head AND the tail window of the file (16 MiB each; a file up to 32 MiB whole), only for a line that
-contains the bytes "mac", needs a TOP-LEVEL "mac" key, and is cached per (path, inode, size, mtime). Big files are written in a few large writes.
-Fakes only: temp dirs and synthetic keys."""
+The evidence scan (inbox_keyfile._carries_mac) reads the WHOLE file in linear time (up to MAC_SCAN_HARD_CAP, 256 MiB; a larger keyless, markerless file is ambiguous and
+refused with its own log reason), only parses a line that contains the bytes "mac", needs a TOP-LEVEL "mac" key, and is cached per (path, inode, size, mtime).
+Big files are written in a few large writes. Fakes only: temp dirs and synthetic keys."""
 import json, os, sys, tempfile, unittest  # noqa: E401
 from pathlib import Path
 from unittest import mock
@@ -59,19 +59,58 @@ class Scan(NoMarker):
         self.assertTrue(kf._carries_mac(self.inbox))
         self.refuses_everywhere()
 
-    def test_the_bound_a_mac_only_in_the_middle_of_a_file_over_32_mib_is_not_seen(self):
-        # the documented limit of the bounded scan: head 16 MiB + tail 16 MiB; a lone signed line between them with 16 MiB of unsigned lines after it is missed
+    def test_a_signed_line_in_the_middle_of_a_40_mib_inbox_is_found_and_everything_refuses(self):
+        # QA's evasion of the old head+tail windows: 20 MiB legacy, one signed line, 20 MiB more unsigned. The whole file is scanned now.
         line = self.signed_line()
-        legacy_prefix(self.inbox, 17)
+        legacy_prefix(self.inbox, 20)
         with open(self.inbox, "ab") as fh:
             fh.write(line)
         with open(self.inbox, "ab") as fh:
             block = (LINE % 0).encode() * 8192
-            for _ in range((17 * MIB) // len(block) + 1):
+            for _ in range((20 * MIB) // len(block) + 1):
                 fh.write(block)
         self.lose_key_and_markers()
-        self.assertGreater(self.inbox.stat().st_size, 34 * MIB)
+        self.assertGreater(self.inbox.stat().st_size, 40 * MIB)
+        self.assertTrue(kf._carries_mac(self.inbox))
+        self.refuses_everywhere_but_old(self.inbox)
+
+    def refuses_everywhere_but_old(self, _path):
+        texts, stopped = self.r_pump()
+        self.assertEqual((texts, stopped), ([], True))
+        self.assertTrue(self.r_pull()[1])
+        self.assertTrue(self.r_byid("s-late")[1])
+        self.assertEqual(self.r_daemon("s-late"), (False, True))
+
+    def test_a_file_over_the_hard_cap_cannot_be_checked_so_it_is_ambiguous_and_refused_with_its_own_log_reason(self):
+        with open(self.inbox, "wb") as fh:
+            fh.truncate(kf.MAC_SCAN_HARD_CAP)                     # sparse: exactly at the cap is still scanned (it holds no line)
+            fh.seek(0, 2)
         self.assertFalse(kf._carries_mac(self.inbox))
+        with open(self.inbox, "ab") as fh:
+            fh.write((json.dumps(UNSIGNED) + "\n").encode())      # one unsigned line more: now over the cap
+        self.assertGreater(self.inbox.stat().st_size, kf.MAC_SCAN_HARD_CAP)
+        events = []
+        with mock.patch.object(sig, "on_event", lambda ev, **kw: events.append((ev, kw))), mock.patch.object(kf, "_scan_mac", side_effect=AssertionError("not read")):
+            self.assertTrue(kf._carries_mac(self.inbox))
+            self.assertTrue(kf._carries_mac(self.inbox))          # cached: one event
+        self.assertEqual([(e, kw["reason"]) for e, kw in events], [("inbox-key-scan-refused", "too-large")])
+        self.assertNotIn("text", json.dumps(events))
+        with self.assertRaises(sig.InboxKeyLost):
+            self.mcp.Verifier.load(str(self.inbox), "inbox")
+        self.assertEqual(self.r_daemon("u-1"), (False, True))
+
+    def test_the_scan_is_linear_short_lines_cost_one_pass(self):
+        # QA measured 7.9 s for 20 MiB of short lines when the chunk was re-sliced on every line. Deterministic: every line is looked at once, never re-copied
+        with open(self.inbox, "wb") as fh:
+            fh.write((b'{"id":"a","text":"x"}\n') * (20 * MIB // 22))
+        lines = self.inbox.stat().st_size // 22
+        import time as _t
+        with mock.patch.object(kf, "_line_has_mac", wraps=kf._line_has_mac) as probe:
+            t0 = _t.monotonic()
+            self.assertFalse(kf._scan_mac(str(self.inbox)))
+            took = _t.monotonic() - t0
+        self.assertEqual(probe.call_count, lines, "one look per line")
+        self.assertLess(took, 3.0, "20 MiB of short lines scans in a second or so (the quadratic version took ~8 s)")
 
     def test_a_mac_in_the_pull_inbox_only_is_enough(self):
         self.big_signed_history(1, which="pull")
