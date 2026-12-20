@@ -20,8 +20,44 @@ class InboxKeyError(Exception):
     """The agent's inbox key is missing (when it must exist), unreadable, or not owner-only."""
 
 
+class InboxKeyLost(InboxKeyError):
+    """SEC-INBOX-RECREATE-01: the key existed before (its marker, or a signed record, proves it) and is gone. Nothing is delivered and no key is made
+    on its own: the lines in the inbox cannot be told from lines an attacker added after deleting the key. `oss inbox recover` is the way back."""
+
+
 def inbox_key_path(inbox):
     return str(Path(os.path.expanduser(str(inbox)))) + ".key"
+
+
+def keyed_marker_path(key_path):
+    """`<inbox>.keyed`: written when a key is first made (or first seen), and kept when the key file is deleted. It is the evidence that a missing
+    key is a LOST key, not a first one. It holds no secret."""
+    p = str(key_path)
+    return (p[:-len(".key")] if p.endswith(".key") else p) + ".keyed"
+
+
+def _write_marker(key_path):
+    """Best effort, O_EXCL, 0600, never over an existing file or a symlink. Returns nothing: a missing marker only weakens the evidence."""
+    m = keyed_marker_path(key_path)
+    try:
+        fd = os.open(m, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    except OSError:
+        return
+    try:
+        os.write(fd, json.dumps({"v": 1, "created": time.time()}).encode())
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
+
+
+def was_keyed(key_path):
+    """True when a key was made for this inbox before (the marker exists, even as something odd: an attacker's replacement counts as evidence too)."""
+    try:
+        os.lstat(keyed_marker_path(key_path))
+        return True
+    except OSError:
+        return False
 
 
 def inbox_canon(rec):
@@ -56,7 +92,7 @@ def classify_key(path):
     try:
         st = os.lstat(path)
     except FileNotFoundError:
-        return "absent", None
+        return ("lost", None) if was_keyed(path) else ("absent", None)
     except OSError as e:
         return "unreadable", type(e).__name__
     if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o077:
@@ -67,9 +103,14 @@ def classify_key(path):
         key = bytes.fromhex(d["key"])
         if d.get("v") != KEY_VERSION or len(key) != 32:
             raise ValueError("shape")
+        if not was_keyed(path):
+            _write_marker(path)      # a key made before the marker existed: from now on its deletion is noticed
         return "ok", {"key": key, "legacy": d.get("legacy") if isinstance(d.get("legacy"), dict) else {}}
     except (OSError, ValueError, KeyError, TypeError):
         return "corrupt", None
+
+
+LOST_TEXT = "inbox key was removed and is not re-created on its own; its inbox is not trusted; recover with `oss inbox recover --agent NAME --yes`"
 
 
 def read_inbox_key(path):
@@ -78,6 +119,8 @@ def read_inbox_key(path):
     kind, payload = classify_key(path)
     if kind == "absent":
         return None
+    if kind == "lost":
+        raise InboxKeyLost(LOST_TEXT)
     if kind == "unreadable":
         raise InboxKeyError(f"inbox key unreadable: {payload}") from None
     if kind == "mode":
@@ -298,20 +341,59 @@ def legacy_allows(key_path, legacy, role, ino, file_size, end, path):
     return bool(match) and end <= rec_size
 
 
-def ensure_inbox_key(inbox, pull_inbox=None):
-    """Create the agent's inbox key if it does not exist (owner-only, O_EXCL) and return it. The first creation records the
-    inbox files that already exist, so records written before signing existed stay readable (migration rule, see
-    reject_reason): only bytes up to that size, in that same file, whose digest still matches, count as legacy."""
-    path = inbox_key_path(inbox)
-    have = read_inbox_key(path)
-    if have:
-        return have
+_MAC_SCAN_MAX = 16 * 1024 * 1024
+_REFUSED_AT = {}                 # key path -> clock time of the last inbox-key-recreate-refused line
+REFUSE_LOG_EVERY = 60.0
+_CLOCK = time.monotonic          # a test replaces this
+
+
+def _nonempty(*paths):
+    for p in paths:
+        try:
+            if os.stat(os.path.expanduser(str(p))).st_size > 0:
+                return True
+        except OSError:
+            pass
+    return False
+
+
+def _carries_mac(path):
+    """True when one of the first 16 MiB of path is a JSON object with a "mac" field: a signed record proves a key existed. Never raises."""
+    try:
+        with open(os.path.expanduser(str(path)), "rb") as fh:
+            data = fh.read(_MAC_SCAN_MAX)
+    except OSError:
+        return False
+    if b'"mac"' not in data:
+        return False
+    for line in data.split(b"\n"):
+        if b'"mac"' in line:
+            try:
+                rec = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(rec, dict) and "mac" in rec:
+                return True
+    return False
+
+
+def _agent_of(inbox):
+    return Path(os.path.expanduser(str(inbox))).parent.name or "NAME"
+
+
+def _sizes(inbox, pull_inbox):
+    out = {}
+    for role, p in (("inbox", inbox), ("pull", pull_inbox)):
+        try:
+            out[role] = os.stat(os.path.expanduser(str(p))).st_size
+        except OSError:
+            out[role] = 0
+    return out
+
+
+def _create_key(path, legacy):
+    """O_EXCL, O_NOFOLLOW, 0600. The key file, then the marker. A race loser reads the winner's file."""
     import secrets
-    legacy = {}
-    for role, p in (("inbox", inbox), ("pull", pull_inbox or _pull_beside(inbox))):
-        slot = legacy_slot(p)
-        if slot:
-            legacy[role] = slot
     key = secrets.token_bytes(32)
     body = json.dumps({"v": KEY_VERSION, "key": key.hex(), "created": time.time(), "legacy": legacy}).encode()
     Path(path).parent.mkdir(parents=True, mode=0o700, exist_ok=True)
@@ -324,7 +406,73 @@ def ensure_inbox_key(inbox, pull_inbox=None):
         os.fsync(fd)
     finally:
         os.close(fd)
+    _write_marker(path)
     return {"key": key, "legacy": legacy}
+
+
+def ensure_inbox_key(inbox, pull_inbox=None):
+    """Create the agent's inbox key if it does not exist (owner-only, O_EXCL) and return it.
+
+    FIRST creation (no key ever existed for this inbox): the inbox files that already exist are recorded as the legacy prefix, so records written
+    before signing existed stay readable (migration rule, see reject_reason): only bytes up to that size, in that same file, whose digest still
+    matches, count as legacy.
+
+    RE-creation (SEC-INBOX-RECREATE-01): evidence that a key existed before is the `<inbox>.keyed` marker, or any record carrying a "mac" in the inbox
+    or pull inbox. With a nonempty inbox or pull inbox that is a LOST key: whoever deleted it could have appended lines, and recording the current files
+    as legacy would trust them. So no key is made, no legacy is recorded, the files are not touched, and InboxKeyLost is raised (one rate-limited
+    `inbox-key-recreate-refused` line). `oss inbox recover` is the explicit way back. With both files empty a new key with legacy {} is made
+    (`inbox-key-recreated`)."""
+    path = inbox_key_path(inbox)
+    kind, payload = classify_key(path)
+    if kind == "ok":
+        return payload
+    if kind not in ("absent", "lost"):
+        return read_inbox_key(path)      # unreadable, loose, corrupt: raises, as before
+    return _create_new(path, inbox, pull_inbox or _pull_beside(inbox), lost=(kind == "lost"))
+
+
+def _create_new(path, inbox, pull, lost):
+    prior = lost or was_keyed(path) or _carries_mac(inbox) or _carries_mac(pull)
+    if prior:
+        if _nonempty(inbox, pull):
+            now = _CLOCK()
+            if now - _REFUSED_AT.get(path, -1e18) >= REFUSE_LOG_EVERY:
+                _REFUSED_AT[path] = now
+                _say("inbox-key-recreate-refused", agent=_agent_of(inbox), recover=f"oss inbox recover --agent {_agent_of(inbox)} --yes")
+            raise InboxKeyLost(LOST_TEXT)
+        made = _create_key(path, {})
+        _say("inbox-key-recreated", agent=_agent_of(inbox))
+        return made
+    legacy = {}
+    for role, p in (("inbox", inbox), ("pull", pull)):
+        slot = legacy_slot(p)
+        if slot:
+            legacy[role] = slot
+    return _create_key(path, legacy)
+
+
+def recover_inbox_key(inbox, pull_inbox=None):
+    """SEC-INBOX-RECREATE-01 explicit recovery: a new key with legacy {}. NO existing line is trusted and the inbox bytes are not touched, so old
+    lines stay on disk and are rejected (unsigned, or bad-mac under the new key). Only when there is no usable key: a working key is not replaced.
+    Returns {"key", "legacy", "sizes"}; raises InboxKeyError when a usable key exists. Logs `inbox-key-recovered` with the agent and the file sizes."""
+    path = inbox_key_path(inbox)
+    pull = pull_inbox or _pull_beside(inbox)
+    kind, _ = classify_key(path)
+    if kind == "ok":
+        raise InboxKeyError("inbox key is present and usable: nothing to recover")
+    if kind in ("corrupt", "mode", "unreadable"):
+        try:
+            os.unlink(path)               # a broken key file is replaced; unlink does not follow a symlink
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            raise InboxKeyError(f"inbox key cannot be replaced: {type(e).__name__}") from None
+    made = _create_key(path, {})
+    if not made:
+        raise InboxKeyError("inbox key could not be created")
+    sizes = _sizes(inbox, pull)
+    _say("inbox-key-recovered", agent=_agent_of(inbox), inbox_bytes=sizes["inbox"], pull_bytes=sizes["pull"])
+    return {**made, "sizes": sizes}
 
 
 def reject_reason(key, legacy, role, expect_to, rec, ino, end, path=None, file_size=None, key_path=None):

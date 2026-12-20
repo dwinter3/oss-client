@@ -106,6 +106,7 @@ class PullCursor(Base):
         for body in ("garbage", "1:2:3", "-1:5", "1:2:3:" + "z" * 64, "9" * 5000, "5:5:0:" + "a" * 64):
             with self.subTest(body=body[:20]):
                 self.keyp.unlink(missing_ok=True)
+                Path(b._sig.keyed_marker_path(self.keyp)).unlink(missing_ok=True)   # SEC-INBOX-RECREATE-01: a deleted key leaves its marker; this loop wants a FIRST creation each time
                 self.with_legacy("old1")
                 self.cur.write_text(body)
                 self.cur.chmod(0o600)

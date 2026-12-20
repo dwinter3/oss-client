@@ -1521,6 +1521,8 @@ inbox_mac = _sig.inbox_mac
 inbox_rec_ok = _sig.inbox_rec_ok
 read_inbox_key = _sig.read_inbox_key
 ensure_inbox_key = _sig.ensure_inbox_key
+recover_inbox_key = _sig.recover_inbox_key
+InboxKeyLost = _sig.InboxKeyLost
 
 
 _LAST_SEQ = [0]

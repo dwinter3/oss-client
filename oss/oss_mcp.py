@@ -91,6 +91,8 @@ class Verifier:
         required = os.environ.get("AB_INBOX_SIGNED") == "1"
         path = inbox + ".key"   # not inbox_key_path: this reader does not normalise the path through Path
         kind, payload = _sig.classify_key(path)
+        if kind == "lost":
+            raise _sig.InboxKeyLost(_sig.LOST_TEXT)
         if kind == "absent":
             if required:
                 raise InboxKeyError("inbox key is missing; re-run `oss join --agent " + (os.environ.get("AB_AGENT") or "NAME") + "`") from None
