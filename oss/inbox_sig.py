@@ -9,7 +9,7 @@ that inode is unchanged and the file has not been observed shorter than the reco
 recorded size, a shrink below the reader's cursor, or a new inode removes that role from the key file. The rewrite
 is atomic, mode 0600, O_NOFOLLOW, and copies the key hex unchanged. A digest mismatch leaves the slot in place.
 """
-import hashlib, hmac, json, os, re, stat, time  # noqa: E401
+import errno, hashlib, hmac, json, os, re, stat, time  # noqa: E401
 from pathlib import Path
 
 INBOX_MAC_LABEL = "oss-inbox-v1"
@@ -462,6 +462,12 @@ def _sizes(inbox, pull_inbox):
     return out
 
 
+# os.link errnos that mean "this filesystem or mount does not do hard links" (link(2), and what FAT/exFAT, SMB/NFS shares, FUSE and some container
+# mounts return): EPERM (FAT, many network and FUSE mounts), ENOTSUP / EOPNOTSUPP (same number on some platforms, so a set), ENOSYS (no link call at all),
+# EXDEV (the temp file and the name are on different mounts) and EMLINK (link count limit). Not here: EEXIST (the race), EACCES, EROFS, ENOSPC, EIO.
+LINK_UNSUPPORTED = frozenset(getattr(errno, n) for n in ("EPERM", "ENOTSUP", "EOPNOTSUPP", "ENOSYS", "EXDEV", "EMLINK") if hasattr(errno, n))
+
+
 def _create_key(path, legacy):
     """O_EXCL, O_NOFOLLOW, 0600. The key file, then the marker. A race loser reads the winner's file."""
     import secrets
@@ -480,6 +486,13 @@ def _create_key(path, legacy):
         os.link(tmp, path)
     except FileExistsError:
         return read_inbox_key(path)   # another writer won the race
+    except OSError as e:
+        if e.errno not in LINK_UNSUPPORTED:
+            raise                      # anything else (EIO, EACCES, ENOSPC ...) is not "no hard links here": not masked
+        # OC-KEY-LINK-FALLBACK-01: fail closed. No copy-then-rename fallback (that would lose the atomic, never-half-written publish), no key, no marker.
+        _say("inbox-key-create-failed", reason="link-unsupported", errno=errno.errorcode.get(e.errno, str(e.errno)))
+        raise InboxKeyError("this filesystem does not support hard links, which inbox key creation needs (" + errno.errorcode.get(e.errno, str(e.errno))
+                            + f" in {Path(path).parent}); put OSS_HOME on a local filesystem") from None
     finally:
         try:
             os.unlink(tmp)
