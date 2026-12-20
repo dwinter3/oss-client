@@ -9,11 +9,12 @@ import unicodedata
 from .bridged import NAME_RE
 
 # Docs literals that match NAME_RE. Exact match after one <> or {} pair is unwrapped, not a substring.
-PLACEHOLDER_NAMES = frozenset({"agent_name", "your-agent", "name", "example", "my-agent", "changeme", "agent", "test"})
+PLACEHOLDER_NAMES = frozenset({"agent_name", "your-agent", "name", "example", "my-agent", "changeme", "agent", "test",
+                               "my-agent-name", "your-agent-name"})   # the two long forms the CLI's own examples used to print (OC-PLACEHOLDER-EXAMPLE-01)
 QUOTES = "\u201c\u201d\u201e\u201f\u2018\u2019\u201a\u201b\u00ab\u00bb\u2039\u203a\"'`"
 DASHES = "\u2010\u2011\u2012\u2013\u2014\u2015\u2212\ufe58\ufe63\uff0d"
 HIDDEN = "\u00a0\u1680\u180e\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u200b\u200c\u200d\u202f\u205f\u2060\u3000\ufeff"
-JOIN_EXAMPLE = "oss join --harness claude --agent my-agent-name"
+JOIN_EXAMPLE = "oss join --harness claude --agent sunny"
 JSON_COMMANDS = frozenset({"doctor", "status", "whoami"})
 JSON_ONLY = "--json is supported only by doctor, status and whoami"
 NAME_SHAPE = "oss: --agent must be 2-48 chars of a-z 0-9 _ - and start with a letter or digit"

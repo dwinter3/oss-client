@@ -61,8 +61,8 @@ class HarnessErrors(Fresh):
 
     def test_a_close_typo_keeps_its_message_and_gains_the_pointer_and_example(self):
         for argv, ex, valid in ((("join", "--harness", "cluade", "--agent", "sunny"), cli.JOIN_EXAMPLE, "agy, claude, codex, grok, kimi, opencode"),
-                                (("run", "--harness", "cluade", "--agent", "sunny"), "oss run claude --agent my-agent-name", "claude, opencode"),
-                                (("run", "cluade", "--agent", "sunny"), "oss run claude --agent my-agent-name", "claude, opencode"),
+                                (("run", "--harness", "cluade", "--agent", "sunny"), "oss run claude --agent sunny", "claude, opencode"),
+                                (("run", "cluade", "--agent", "sunny"), "oss run claude --agent sunny", "claude, opencode"),
                                 (("capture", "--harness", "cluade", "--out", "o"), "oss capture --harness claude --out my-records", "claude, codex"),
                                 (("hydrate", "--harness", "cluade", "--workspace", "w"), "oss hydrate --harness claude --in my-records --workspace my-project", "claude, codex")):
             with self.subTest(argv=argv):

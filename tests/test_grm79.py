@@ -70,7 +70,7 @@ class JoinWords(unittest.TestCase):
         self.assertEqual(rc, 2)
         self.assertIn("--harness and --agent", err)
         self.assertIn("missing: --harness, --agent", err)
-        self.assertIn("oss join --harness claude --agent my-agent-name", err)
+        self.assertIn("oss join --harness claude --agent sunny", err)
         self.assertIn("usage: oss join --harness HARNESS --agent NAME [options]", err)
         self.assertNotIn("--session SESSION", err)       # the short usage line, not the 5-line one
 
@@ -87,7 +87,9 @@ class JoinWords(unittest.TestCase):
         self.assertNotIn("missing: --harness", err)
 
     def test_the_example_name_is_not_a_reserved_placeholder(self):
-        self.assertIsNone(cli.reject_placeholder_name("my-agent-name"))
+        # OC-PLACEHOLDER-EXAMPLE-01: the example used to be my-agent-name, which was NOT reserved, so a verbatim copy registered it; it is reserved now and the
+        # example is a real name, so copying the example still works (see tests/test_placeholder_example.py)
+        self.assertIsNone(cli.reject_placeholder_name("sunny"))
 
     def test_agent_add_and_add_point_at_join(self):
         for argv in (("agent", "add", "sunny"), ("add",), ("new", "sunny"), ("register",)):
@@ -96,12 +98,12 @@ class JoinWords(unittest.TestCase):
                 self.assertEqual(rc, 2)
                 self.assertIn("Did you mean 'join'?", err)
                 self.assertIn("oss join --harness HARNESS --agent NAME", err)
-                self.assertIn("oss join --harness claude --agent my-agent-name", err)
+                self.assertIn("oss join --harness claude --agent sunny", err)
                 self.assertIn(HINT, err)
                 self.assertNotIn("status", err)       # no unrelated fuzzy suggestion
 
     def test_other_commands_do_not_get_the_join_example(self):
-        self.assertNotIn("my-agent-name", invoke("doctro")[2])
+        self.assertNotIn("sunny", invoke("doctro")[2])
 
 
 class LeaveAll(Env):
