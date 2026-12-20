@@ -1158,7 +1158,44 @@ class _TopParser(argparse.ArgumentParser):
         self.exit(2, f"oss: error: {message}\n{TOP_HINT}\n")
 
 
-class _JoinParser(argparse.ArgumentParser):
+ADD_AGENT_HINT = "to add an agent, use: oss join --harness H --agent NAME (try --dry-run first)"
+# Words someone types to add an agent. Only a hint, never a command. `agent` and the join words are handled in main() as before.
+_ADD_AGENT_WORDS = frozenset(("add-agent", "agent-add", "addagent", "agentadd", "new-agent", "agent-new", "create-agent",
+                              "agent-create", "register-agent", "join-agent", "agents-add"))
+# One short, copy-pasteable example per command, shown after a usage error. A command with none gets only the --help pointer.
+_EXAMPLES = {
+    "join": JOIN_EXAMPLE, "leave": "oss leave --agent my-agent-name", "doctor": "oss doctor", "status": "oss status",
+    "whoami": "oss whoami", "run": "oss run claude --agent my-agent-name", "help": "oss help messaging",
+    "capture": "oss capture --harness claude --out my-records", "devices": "oss devices list", "update": "oss update --check",
+}
+_CHOICE_RE = re.compile(r"invalid choice: '?(.*?)'? \(choose from (.*)\)\s*$")
+
+
+def _usage_tail(cmd, tail_example=True):
+    ex = _EXAMPLES.get(cmd)
+    out = f" Run 'oss {cmd} --help' for all options."
+    return out + (f" Example: {ex}" if ex and tail_example else "")
+
+
+class _SubParser(argparse.ArgumentParser):
+    """A subcommand's parser. An argparse `invalid choice` gets a did-you-mean over the real choices (difflib), a pointer to
+    `oss <cmd> --help` and one short example, and keeps exit 2. Other errors are argparse's own text, unchanged."""
+
+    def error(self, message):
+        m = _CHOICE_RE.search(message)
+        cmd = (self.prog or "oss").split()[-1]
+        if m and "Run 'oss" not in message:
+            bad = m.group(1)
+            choices = [c.strip().strip("'\"") for c in m.group(2).split(", ") if c.strip()]
+            near = difflib.get_close_matches(bad.lower(), [c.lower() for c in choices], n=1, cutoff=0.6)
+            if near:
+                pick = next(c for c in choices if c.lower() == near[0])
+                message += f". Did you mean {pick!r}?"
+            message += _usage_tail(cmd)
+        super().error(message)
+
+
+class _JoinParser(_SubParser):
     def error(self, message):
         if "the following arguments are required" in message:
             raw = getattr(self, "_raw", [])
@@ -1206,7 +1243,7 @@ def main(argv=None):
                 + "Claude Code's launch dialog is confirmed in the terminal; a machine admin can pre-approve\n"
                 + "the oss channel plugin in Claude Code managed-settings.json (allowedChannelPlugins).\n\n"
                 + helptopics.SUPPORT)
-    sub = p.add_subparsers(dest="cmd", required=True, metavar="COMMAND", parser_class=argparse.ArgumentParser)
+    sub = p.add_subparsers(dest="cmd", required=True, metavar="COMMAND", parser_class=_SubParser)
     hp = sub.add_parser("help", help="help topics: `oss help messaging` says where send, reply, inbox, search and the rest live")
     hp.add_argument("topic", nargs="?", type=_help_topic_type(sub.choices),
                     metavar="{" + ",".join(sorted(helptopics.TOPICS)) + "}", help="messaging, wake, identity")
@@ -1389,15 +1426,19 @@ def main(argv=None):
             if key == "approve":
                 p.error(_APPROVE_POINTER)
             if key == "agent":
-                p.error(_agent_command_hint(raw, cmd_idx))
+                p.error(_agent_command_hint(raw, cmd_idx) + f" {ADD_AGENT_HINT[0].upper()}{ADD_AGENT_HINT[1:]}.")
+            if key in _ADD_AGENT_WORDS and key not in sub.choices:
+                p.error(f"unknown command {bad_cmd!r}. {ADD_AGENT_HINT[0].upper()}{ADD_AGENT_HINT[1:]}. Example: {JOIN_EXAMPLE}. Run 'oss join --help' for options.")
             cand = "join" if cli_args.is_join_word(key) else _suggest_command(bad_cmd, sub.choices)
             if cand == "join":
                 p.error(f"unknown command {bad_cmd!r}. Did you mean 'join'? Wiring an agent is `oss join --harness HARNESS --agent NAME`, "
-                        f"for example `{JOIN_EXAMPLE}`. Run 'oss join --help' for options.")
+                        f"for example `{JOIN_EXAMPLE}`. {ADD_AGENT_HINT[0].upper()}{ADD_AGENT_HINT[1:]}. Run 'oss join --help' for options.")
             if cand:
                 hint = cli_args.command_hint(bad_cmd)
-                p.error(f"unknown command {bad_cmd!r}. Did you mean {cand!r}? Run 'oss {cand} --help'." + (f" Note: {hint}." if hint else ""))
-            p.error(f"unknown command {bad_cmd!r}")
+                ex = _EXAMPLES.get(cand)
+                p.error(f"unknown command {bad_cmd!r}. Did you mean {cand!r}? Run 'oss {cand} --help'." + (f" Note: {hint}." if hint else "")
+                        + (f" Example: {ex}" if ex else ""))
+            p.error(f"unknown command {bad_cmd!r}. Nothing close; for example: oss status, oss doctor, or {JOIN_EXAMPLE}.")
         if cmd_idx is not None and raw[cmd_idx] in sub.choices:
             cmd_name = raw[cmd_idx]
             sub_tokens = raw[cmd_idx + 1:]
@@ -1422,6 +1463,10 @@ def main(argv=None):
     a, extra = p.parse_known_args(raw)
     if a.cmd == "doctor" and extra and not extra[0].startswith("-"):
         sub.choices["doctor"].error(f"doctor takes no agent name; did you mean `oss doctor --agent {extra[0]}`?")
+    if a.cmd in ("run", "leave", "doctor", "capture", "hydrate") and getattr(a, "agent", None) and not cli_args.placeholder_key(a.agent):
+        shape = cli_args.name_shape_message(a.agent)   # a name that can never have been joined is a usage error, not "not joined" (GRM-136)
+        if shape:
+            die(2, shape)
     if extra and a.cmd != "run":
         sub.choices[a.cmd].error(_flag_error_msg(sub.choices[a.cmd], extra, cmd=a.cmd, top_parser=p))
     if a.cmd == "run":
