@@ -137,6 +137,24 @@ class RealKeychain(unittest.TestCase):
                 localkey.get_or_create()
         self.assertFalse(Path(self.home.name, "keys", localkey.FILE_NAME).exists(), "a second key was minted while the keychain was locked")
 
+    def test_a_keychain_key_and_a_file_key_together_is_an_error_in_the_real_keychain(self):
+        k = localkey.get_or_create()
+        k.wipe()
+        key_file = Path(self.home.name, "keys", localkey.FILE_NAME)
+        key_file.parent.mkdir(parents=True, exist_ok=True)
+        import base64
+        key_file.write_text("lk-fileone:" + base64.b64encode(os.urandom(32)).decode() + "\n")
+        os.chmod(key_file, 0o600)
+        before = key_file.read_text()
+        for fn in (localkey.load, localkey.require, localkey.get_or_create):
+            with self.assertRaises(localkey.LocalKeyError) as c:
+                fn()
+            self.assertIn("LOCAL-KEY-RECOVERY", str(c.exception))
+        self.assertEqual(key_file.read_text(), before)
+        self.assertEqual(self.find(self.kc), 0)                   # the Keychain item is untouched
+        with mock.patch.dict(os.environ, {"OSS_LOCAL_KEY_BACKEND": "keychain"}):
+            self.assertIsNotNone(localkey.load())
+
     def test_cleanup_deletes_only_the_unique_service_item(self):
         k = localkey.get_or_create()
         k.wipe()

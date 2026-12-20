@@ -3,12 +3,16 @@
 Where it lives: on macOS the login Keychain (generic password, service `oss-local-at-rest`, account = the OSS home path),
 via the `security` CLI; everywhere else, or if the Keychain cannot be used, a 0600 file under <OSS home>/keys/ (dir 0700).
 Load order is Keychain, then file; a key is created only when neither holds one, in the Keychain when that works, else the
-file. OSS_LOCAL_KEY_BACKEND=file skips the Keychain (headless boxes, CI).
+file. OSS_LOCAL_KEY_BACKEND=file skips the Keychain (headless boxes, CI); =keychain uses only the Keychain and ignores the file.
+
+If BOTH a Keychain key and a key file exist (a user hit by the locked-Keychain bug that SEC-LOCALKEY-LOCKED-01 fixed may hold two different keys), load,
+require and get_or_create refuse with a LocalKeyError that names both and points to docs/LOCAL-KEY-RECOVERY.md. Nothing is chosen, written, deleted or
+migrated; an explicit OSS_LOCAL_KEY_BACKEND=keychain|file is the operator's way out, and it uses only that backend.
 
 The stored value is "<kid>:<base64 key>". The key is read only by load()/get_or_create() on the encrypt and decrypt paths,
 is held in a bytearray that is wiped after use (best effort, see crypto.py), and is never logged or printed; error
 messages never contain it or the contents of the key file."""
-import base64, binascii, errno, os, subprocess, sys
+import base64, binascii, errno, hmac, os, subprocess, sys
 from .. import paths
 
 SERVICE = "oss-local-at-rest"
@@ -76,8 +80,17 @@ def _security(args, stdin=None):
     return r.returncode, r.stdout
 
 
+def _backend():
+    """The operator's explicit choice: "file", "keychain", or "" (none: both backends are read, and both holding a key is an error)."""
+    v = os.environ.get("OSS_LOCAL_KEY_BACKEND", "").strip().lower()
+    return v if v in ("file", "keychain") else ""
+
+
 def _keychain_enabled():
-    return sys.platform == "darwin" and os.environ.get("OSS_LOCAL_KEY_BACKEND", "").lower() != "file"
+    return sys.platform == "darwin" and _backend() != "file"
+
+
+RECOVERY_DOC = "docs/LOCAL-KEY-RECOVERY.md"
 
 
 def _account():
@@ -125,14 +138,29 @@ def _from_file():
 
 
 def _all():
-    """Every key this machine holds for this OSS home, Keychain first -> (list, keychain error or None)."""
+    """Every key this machine holds for this OSS home, Keychain first -> (list, keychain error or None).
+    With no explicit backend, a Keychain key AND a key file together is an error (never a silent choice)."""
+    backend = _backend()
+    if backend == "keychain" and not _keychain_enabled():
+        raise LocalKeyError("OSS_LOCAL_KEY_BACKEND=keychain is set, but the macOS Keychain is not available on this machine")
     kc, kc_err = _from_keychain()
+    if backend == "keychain":
+        return [k for k in (kc,) if k], kc_err                      # the file is ignored, by the operator's choice
     try:
         f = _from_file()
     except LocalKeyError:
         if kc:
             kc.wipe()
         raise
+    if kc and f and backend == "":
+        same = hmac.compare_digest(bytes(kc.key()), bytes(f.key()))
+        kc.wipe()
+        f.wipe()
+        raise LocalKeyError(
+            f"two local at-rest keys exist for {paths.home()}: one in the macOS Keychain (service {SERVICE}) and one in the key file {key_file()}. "
+            + ("They are byte-identical, but " if same else "They are different keys, so ")
+            + "OSS will not choose between them. Nothing was changed, written or deleted. Do not delete either key yet. "
+            f"Choose one explicitly with OSS_LOCAL_KEY_BACKEND=keychain or OSS_LOCAL_KEY_BACKEND=file, and read {RECOVERY_DOC} first.")
     return [k for k in (kc, f) if k], kc_err
 
 
@@ -173,6 +201,8 @@ def _create():
             back.wipe()
             if ok:
                 return LocalKey(kid, raw)
+        if _backend() == "keychain":
+            raise LocalKeyError("OSS_LOCAL_KEY_BACKEND=keychain is set, but the key could not be stored in the macOS Keychain; no file key was written")
     d = key_file().parent
     d.mkdir(parents=True, exist_ok=True)
     os.chmod(d, 0o700)

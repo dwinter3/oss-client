@@ -142,25 +142,85 @@ class Keychain(T):
         self.assertEqual((before[0], before[1]), (before[0], self.store))     # nothing overwritten
         self.assertFalse(localkey.key_file().exists())                         # and no file key minted
 
-    def test_both_backends_hold_keys_and_the_object_kid_picks_the_right_one(self):
+    # SEC-LOCALKEY-LOCKED-01b: a Keychain key AND a key file (the locked-Keychain bug could leave both) is an error, never a silent choice.
+    def both(self, same=False):
         kc = localkey.get_or_create()
-        kc_kid = kc.kid
+        kc_kid, kc_raw = kc.kid, bytes(kc.key())
         kc.wipe()
-        file_kid = "lk-fileone"
         localkey.key_file().parent.mkdir(parents=True, exist_ok=True)
-        localkey.key_file().write_text(f"{file_kid}:" + base64.b64encode(os.urandom(32)).decode() + "\n")
+        raw = kc_raw if same else os.urandom(32)
+        localkey.key_file().write_text("lk-fileone:" + base64.b64encode(raw).decode() + "\n")
         os.chmod(localkey.key_file(), 0o600)
-        self.assertEqual(localkey.get_or_create().kid, kc_kid)                 # encrypt: Keychain preferred
-        for kid in (kc_kid, file_kid):
-            k = localkey.require(kid)
-            self.assertEqual(k.kid, kid)
-            k.wipe()
-        with self.assertRaises(localkey.LocalKeyError) as c:
-            localkey.require("lk-unknown")
-        msg = str(c.exception)
-        self.assertIn("lk-unknown", msg)
-        self.assertIn(kc_kid, msg)
-        self.assertIn(file_kid, msg)
+        self.calls.clear()
+        return kc_kid, kc_raw, raw
+
+    def snapshot(self):
+        return dict(self.store), localkey.key_file().read_text(), stat.S_IMODE(localkey.key_file().stat().st_mode)
+
+    def test_both_backends_hold_keys_is_an_error_on_load_require_and_get_or_create(self):
+        for same in (False, True):
+            with self.subTest(same=same):
+                self.store.clear()
+                if localkey.key_file().exists():
+                    localkey.key_file().unlink()
+                kc_kid, kc_raw, file_raw = self.both(same)
+                before = self.snapshot()
+                for fn in (localkey.load, localkey.require, localkey.get_or_create, lambda: localkey.require("lk-fileone"), lambda: localkey.load(kc_kid)):
+                    with self.assertRaises(localkey.LocalKeyError) as c:
+                        fn()
+                    msg = str(c.exception)
+                    self.assertIn("macOS Keychain", msg)
+                    self.assertIn(str(localkey.key_file()), msg)
+                    self.assertIn("docs/LOCAL-KEY-RECOVERY.md", msg)
+                    self.assertIn("OSS_LOCAL_KEY_BACKEND", msg)
+                    self.assertIn("byte-identical" if same else "different keys", msg)
+                    for secret in (base64.b64encode(kc_raw).decode(), base64.b64encode(file_raw).decode()):
+                        self.assertNotIn(secret, msg)
+                self.assertEqual(self.snapshot(), before)                                   # nothing written, rewritten or deleted
+                self.assertTrue(all(a[0] == "find-generic-password" for a, _ in self.calls), self.calls)   # no add, no delete
+
+    def test_an_explicit_backend_choice_uses_only_that_backend(self):
+        kc_kid, kc_raw, file_raw = self.both()
+        before = self.snapshot()
+        os.environ["OSS_LOCAL_KEY_BACKEND"] = "keychain"
+        k = localkey.get_or_create()
+        self.assertEqual((k.kid, bytes(k.key())), (kc_kid, kc_raw))
+        k.wipe()
+        with self.assertRaises(localkey.LocalKeyError):
+            localkey.require("lk-fileone")                                                  # the file key is not seen under keychain
+        os.environ["OSS_LOCAL_KEY_BACKEND"] = "file"
+        self.calls.clear()
+        k = localkey.get_or_create()
+        self.assertEqual((k.kid, bytes(k.key())), ("lk-fileone", file_raw))
+        k.wipe()
+        self.assertEqual(self.calls, [])                                                    # the Keychain is not touched under file
+        for backend in ("KEYCHAIN", " file "):
+            os.environ["OSS_LOCAL_KEY_BACKEND"] = backend
+            localkey.require().wipe()
+        self.assertEqual(self.snapshot(), before)
+
+    def test_a_single_backend_behaves_as_before(self):
+        k = localkey.get_or_create()
+        kid = k.kid
+        k.wipe()
+        self.assertEqual(localkey.load().kid, kid)
+        self.assertEqual(localkey.require(kid).kid, kid)
+        self.assertFalse(localkey.key_file().exists())
+        self.store.clear()
+        os.environ["OSS_LOCAL_KEY_BACKEND"] = "file"
+        f = localkey.get_or_create()
+        os.environ.pop("OSS_LOCAL_KEY_BACKEND")
+        self.assertEqual(localkey.load().kid, f.kid)                                        # a file key alone, no Keychain item
+
+    def test_keychain_backend_never_falls_back_to_a_file(self):
+        os.environ["OSS_LOCAL_KEY_BACKEND"] = "keychain"
+        self.add_fails = True
+        with self.assertRaisesRegex(localkey.LocalKeyError, "BACKEND=keychain"):
+            localkey.get_or_create()
+        self.assertFalse(localkey.key_file().exists())
+        with mock.patch.object(localkey.sys, "platform", "linux"):
+            with self.assertRaisesRegex(localkey.LocalKeyError, "not available"):
+                localkey.load()
 
     def test_file_backend_env_skips_the_keychain(self):
         os.environ["OSS_LOCAL_KEY_BACKEND"] = "file"
