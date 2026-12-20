@@ -75,7 +75,7 @@ class Placeholders(Fresh):
         self.assertEqual(tree(self.root), before)
 
     def test_real_names_that_contain_agent_are_not_refused(self):
-        for name in ("agent-7", "my-agent-name", "agentx", "review-agent", "name-2"):
+        for name in ("agent-7", "my-agent-name-2", "your-agent-names", "agentx", "review-agent", "name-2"):
             with self.subTest(name=name):
                 self.assertIsNone(cli.reject_placeholder_name(name))
 

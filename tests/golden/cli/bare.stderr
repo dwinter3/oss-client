@@ -1,4 +1,4 @@
-oss: error: no command given (for example 'oss status', 'oss doctor' or 'oss join --harness claude --agent my-agent-name')
+oss: error: no command given (for example 'oss status', 'oss doctor' or 'oss join --harness claude --agent sunny')
 
 commands:
   help         help topics

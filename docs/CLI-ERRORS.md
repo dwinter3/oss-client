@@ -37,7 +37,7 @@ oss capture: error: argument --scope: invalid choice: 'persnal' (choose from per
 
 ```
 $ oss agent-add sunny
-oss: error: unknown command 'agent-add'. To add an agent, use: oss join --harness H --agent NAME (try --dry-run first). Example: oss join --harness claude --agent my-agent-name. Run 'oss join --help' for options.
+oss: error: unknown command 'agent-add'. To add an agent, use: oss join --harness H --agent NAME (try --dry-run first). Example: oss join --harness claude --agent sunny. Run 'oss join --help' for options.
 Run 'oss --help' for commands, or 'oss <command> --help'.
 ```
 

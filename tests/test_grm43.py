@@ -43,7 +43,7 @@ class MissingArgs(Fresh):
     def test_joins_own_wording_is_unchanged(self):
         rc, out, err = self.run_cli("join")
         self.assertEqual(rc, 2)
-        self.assertIn("oss join: error: oss join needs both --harness and --agent (missing: --harness, --agent). Example: oss join --harness claude --agent my-agent-name. "
+        self.assertIn("oss join: error: oss join needs both --harness and --agent (missing: --harness, --agent). Example: oss join --harness claude --agent sunny. "
                       "Run 'oss join --help' for all options", out + err)
         self.assertEqual((out + err).count("Run 'oss join --help'"), 1)
 

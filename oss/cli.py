@@ -1194,13 +1194,13 @@ _ADD_AGENT_WORDS = frozenset(("add-agent", "agent-add", "addagent", "agentadd", 
                               "agent-create", "register-agent", "join-agent", "agents-add"))
 # One short, copy-pasteable example per command, shown after a usage error. A command with none gets only the --help pointer.
 _EXAMPLES = {
-    "join": JOIN_EXAMPLE, "leave": "oss leave --agent my-agent-name", "doctor": "oss doctor", "status": "oss status",
-    "whoami": "oss whoami", "run": "oss run claude --agent my-agent-name", "help": "oss help messaging",
+    "join": JOIN_EXAMPLE, "leave": "oss leave --agent sunny", "doctor": "oss doctor", "status": "oss status",
+    "whoami": "oss whoami", "run": "oss run claude --agent sunny", "help": "oss help messaging",
     "capture": "oss capture --harness claude --out my-records", "devices": "oss devices list", "update": "oss update --check",
     "hydrate": "oss hydrate --harness claude --in my-records --workspace my-project", "push": "oss push --scope team_NAME --in my-records",
     "pull": "oss pull --scope team_NAME --out my-records", "uninstall": "oss uninstall --dry-run", "who": "oss who",
     "self-install": "oss self-install --wheel ./oss_client-0.1.4-py3-none-any.whl",
-    "recover-key": "oss recover-key --agent my-agent-name --yes",
+    "recover-key": "oss recover-key --agent sunny --yes",
 }
 _HARNESS_ERR_RE = re.compile(r"argument [^:]*: (?:unknown|invalid) harness ")
 _CHOICE_RE = re.compile(r"invalid choice: '?(.*?)'? \(choose from (.*)\)\s*$")
@@ -1452,7 +1452,7 @@ def main(argv=None):
             return textwrap.shorten(re.split(r"[;:(]| \u2014 |\. ", h, 1)[0].strip(), width=72, placeholder="...")
         lines = [f"  {ch.metavar or ch.dest:<12} {short(ch.help)}"
                  for ch in sub._choices_actions if ch.help and ch.help != argparse.SUPPRESS]
-        err("oss: error: no command given (for example 'oss status', 'oss doctor' or 'oss join --harness claude --agent my-agent-name')\n\n"
+        err("oss: error: no command given (for example 'oss status', 'oss doctor' or 'oss join --harness claude --agent sunny')\n\n"
             "commands:\n" + "\n".join(lines) + "\n\nRun 'oss help' for topics, 'oss --help' for the full list, or 'oss <command> --help' for one command.")
         return 2
     if raw in (["-v"], ["-V"]):   # a lone -v or -V is --version; any other unknown flag is still named in the error
