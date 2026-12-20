@@ -82,8 +82,13 @@ class LongName(NoMarker):
         errs = [kw["error"] for ev_, kw in self.logs if ev_ == "inbox-key-unusable"]
         self.assertEqual([len(e) for e in errs], [kf.KEYLOG_TEXT_MAX])
         # the readers' sites (pump and tool) cut the same way
-        with mock.patch.object(self.mcp.Verifier, "load", side_effect=sig.InboxKeyError(boom)):
+        import contextlib, io
+        buf = io.StringIO()
+        self.mcp._TOOL_KEYLOG.clear()
+        with mock.patch.object(self.mcp.Verifier, "load", side_effect=sig.InboxKeyError(boom)), contextlib.redirect_stderr(buf):
             ans = self.mcp.inbox_tool({})
+        logged = [json.loads(ln)["error"] for ln in buf.getvalue().splitlines() if '"inbox-key-unusable"' in ln]
+        self.assertEqual([len(e) for e in logged], [kf.KEYLOG_TEXT_MAX], "the tool's log line is cut too")
         self.assertIn(boom[:200], ans[1], "the user-facing answer is not cut")
         err = self.pump_with_failure(boom)
         self.assertEqual({len(json.loads(ln)["error"]) for ln in err.splitlines() if '"inbox-key-unusable"' in ln}, {kf.KEYLOG_TEXT_MAX})
