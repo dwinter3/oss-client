@@ -68,8 +68,11 @@ class Daemon(NoMarker):
         sig._REFUSED_AT.clear()                                   # that event has its own 60 s limiter, shared by the process
         self.logs.clear()
         ch = self.chan(signed=True)
-        self.assertFalse(ch.has("m-real"))
-        self.assertTrue(self.events("inbox-key-recreate-refused"), self.logs)
+        shared = []                                               # the shared signer's hook goes to whichever module installed it last (oss_mcp here)
+        with mock.patch.object(sig, "on_event", lambda ev, **kw: shared.append((ev, kw))):
+            self.assertFalse(ch.has("m-real"))
+        self.assertEqual([ev for ev, _ in shared], ["inbox-key-recreate-refused"], shared)
+        self.assertIn("inbox key removed", self.events()[0]["error"])       # and the delivery check's own refusal line
         with self.assertRaises(sig.InboxKeyLost):
             ch.inject("the real message", "m-real", "lead")
 
