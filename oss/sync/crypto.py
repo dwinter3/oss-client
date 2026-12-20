@@ -84,6 +84,63 @@ def encrypt_record(record, header, dk):
             "ct": base64.b64encode(ct).decode()}
 
 
+# ---- local at-rest form: local-aesgcm-v1 ----------------------------------------------------------------------------
+# The key is the per-OSS-home local key (localkey.py), not a KMS data key; nothing is wrapped and nothing leaves the machine.
+# AAD = the routing fields (including alg and kid) plus the object's own store path, so a ciphertext moved to another id,
+# type, harness, scope, year or path, or with an edited routing field, fails the GCM tag check.
+LOCAL_ALG = "local-aesgcm-v1"
+LOCAL_FIELDS = ("v", "alg", "id", "type", "harness", "scope", "created_at", "kid", "nonce", "ct")
+
+
+def local_path(env):
+    year = (env.get("created_at") or "")[:4]
+    year = year if year.isdigit() else "unknown"
+    return f"{env.get('scope')}/{env.get('harness')}/{env.get('type')}/{year}/{env.get('id')}.json.enc"
+
+
+def local_aad(env):
+    d = {k: env.get(k) for k in HEADER_FIELDS}
+    d["path"] = local_path(env)
+    return json.dumps(d, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode()
+
+
+def encrypt_local(record, header, lk):
+    env = {**{k: header.get(k) for k in HEADER_FIELDS if k not in ("alg", "kid")}, "alg": LOCAL_ALG, "kid": lk.kid}
+    nonce = os.urandom(NONCE_LEN)                 # fresh per object
+    plain = json.dumps(record, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ct = _aesgcm()(bytes(lk.key())).encrypt(nonce, plain, local_aad(env))
+    return {**env, "nonce": base64.b64encode(nonce).decode(), "ct": base64.b64encode(ct).decode()}
+
+
+def check_local_shape(env):
+    if not isinstance(env, dict) or env.get("alg") != LOCAL_ALG:
+        raise CryptoError("not a local-aesgcm-v1 envelope")
+    if set(env) != set(LOCAL_FIELDS):
+        raise CryptoError("envelope has missing or unexpected fields")
+    try:
+        if len(base64.b64decode(env["nonce"], validate=True)) != NONCE_LEN or len(base64.b64decode(env["ct"], validate=True)) < 16:
+            raise CryptoError("bad nonce or ciphertext")
+    except (binascii.Error, ValueError, TypeError) as e:
+        raise CryptoError("envelope fields are not base64") from e
+
+
+def decrypt_local(env, lk):
+    check_local_shape(env)
+    try:
+        plain = _aesgcm()(bytes(lk.key())).decrypt(base64.b64decode(env["nonce"]), base64.b64decode(env["ct"]), local_aad(env))
+    except CryptoError:
+        raise
+    except Exception as e:  # noqa: BLE001  (InvalidTag: wrong key, edited ciphertext, moved object or edited routing field)
+        raise CryptoError("decryption failed: wrong local key, or the object was altered or moved") from e
+    try:
+        rec = json.loads(plain.decode("utf-8"))
+    except ValueError as e:
+        raise CryptoError("decrypted payload is not JSON") from e
+    if not isinstance(rec, dict):
+        raise CryptoError("decrypted payload is not a record")
+    return rec
+
+
 def check_shape(env):
     """Is this a well-formed ciphertext envelope (and nothing else)? Raises CryptoError."""
     if not isinstance(env, dict) or env.get("alg") != ALG:

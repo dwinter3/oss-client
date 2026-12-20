@@ -16,6 +16,8 @@ options:
   --agent-id AGENT_ID   agent id to present with a hub key (default:
                         store_agent_id in the daemon config)
   --in INDIR            directory written by `oss capture` (default
-                        ~/.oss/context)
+                        ~/.oss/context); locally encrypted objects are opened
+                        with this machine's local key, and push fails for any
+                        it cannot open
   --from FROM_SCOPE     which local capture scope to push into --scope
                         (default: personal)

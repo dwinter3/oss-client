@@ -1,7 +1,7 @@
 usage: oss capture [-h] --harness {claude,codex} --out OUT
                    [--scope {personal,team}] [--since SINCE] [--full]
                    [--agent AGENT] [--project PROJECT] [--workspace WORKSPACE]
-                   [--alg ALG]
+                   [--plaintext]
 
 options:
   -h, --help            show this help message and exit
@@ -26,5 +26,7 @@ options:
   --workspace WORKSPACE
                         project directory whose CLAUDE.md / AGENTS.md /
                         project settings to read
-  --alg ALG             envelope algorithm; capture writes local 'none'
-                        objects, `oss push` encrypts them as it uploads
+  --plaintext           write UNENCRYPTED objects (alg none) instead of
+                        encrypting them at rest with this machine's local key;
+                        anyone who can read the --out directory can read your
+                        history

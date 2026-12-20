@@ -794,13 +794,20 @@ def cmd_capture(a):
         if cutoff and cutoff > now_iso:
             print(f"oss capture: --since {a.since} is in the future", file=sys.stderr)
             return 2
+    from .sync import crypto as _crypto
+    if a.plaintext and a.alg not in (None, "none"):
+        raise SystemExit("oss: --plaintext cannot be combined with --alg")
+    alg = "none" if a.plaintext else (a.alg or _crypto.LOCAL_ALG)
+    if alg == "none":
+        err("oss capture: WARNING --plaintext: objects are written UNENCRYPTED (alg none). Anyone who can read "
+            f"{a.out} can read your captured history. Omit --plaintext to encrypt them at rest with this machine's local key.")
     out_dir = Path(a.out)
     had_dir = out_dir.exists()
     summary_path = out_dir / "summary.json"
     prev_summary = summary_path.read_text(encoding="utf-8") if summary_path.is_file() else None
     try:
         s = capture.capture(a.harness, a.out, user_home=a.user_home, scope=a.scope, since=a.since, full=a.full,
-                            agent=a.agent, projects=a.project, workspace=a.workspace, alg=a.alg)
+                            agent=a.agent, projects=a.project, workspace=a.workspace, alg=alg)
     except NotImplementedError as e:
         die(2, f"oss: {e}")
     except ValueError as e:
@@ -822,8 +829,13 @@ def cmd_capture(a):
             print(f"oss capture: 0 records captured: no {a.harness} history found under {src}", file=sys.stderr)
         return 1
     say(f"oss capture ({a.harness}, scope={s['scope']}{', full text' if s['full'] else ', summaries'}) -> {a.out}")
+    say("  encryption: " + ("NONE (plaintext, --plaintext)" if s["alg"] == "none" else
+                            f"{s['alg']} (AES-256-GCM under this machine's local key; objects can only be read here)"))
     for t, n in s["records_total"].items():
         say(f"  {t}: {n} ({s['records_added'][t]} new)")
+    if s.get("existing_plaintext_objects"):
+        say(f"  NOTE: {s['existing_plaintext_objects']} existing object(s) in {a.out} are still PLAINTEXT (alg none, written before "
+            "encryption was the default) and were not rewritten; see README, 'Migration'")
     red = s["redactions"]
     say("  redactions: " + (", ".join(f"{k}={v}" for k, v in red.items()) if red else "none"))
     say(f"  settings: {s['settings_denied']} permission-class key(s) never captured, "
@@ -833,6 +845,7 @@ def cmd_capture(a):
 
 def cmd_hydrate(a):
     from .sync import hydrate
+    from .sync import envelope as envelope_mod
     try:
         if a.remove:
             say(f"oss hydrate --remove: {'block removed' if hydrate.remove(a.harness, a.workspace) else 'no block found'}")
@@ -846,6 +859,9 @@ def cmd_hydrate(a):
         s = hydrate.hydrate(a.harness, a.indir, a.workspace, manifest, include_own=a.include_own)
         if mpath:
             files.atomic_write(mpath, json.dumps(manifest, indent=2) + "\n", 0o600)
+    except envelope_mod.LocalKeyProblem as e:
+        err(f"oss: cannot read encrypted objects in {a.indir}: {e}. Nothing was written.")
+        return 1
     except hydrate.MissingInputError as e:
         err(f"oss: {e}")
         return 2
@@ -916,14 +932,22 @@ def cmd_pull(a):
     from .sync import store
     client, tenant = store_client(a)
     try:
-        r = store.pull(client, a.scope, a.out, tenant, type=a.type, since=a.since, say=say)
+        if a.plaintext:
+            err(f"oss pull: WARNING --plaintext: objects are written UNENCRYPTED (alg none) to {a.out}. Anyone who can read "
+                "that directory can read them. Omit --plaintext to encrypt them at rest with this machine's local key.")
+        else:
+            say(f"oss pull: objects are written to {a.out} on this machine, encrypted at rest with the local key (local-aesgcm-v1)")
+        r = store.pull(client, a.scope, a.out, tenant, type=a.type, since=a.since, say=say, plaintext=a.plaintext)
     except ValueError as e:
         if str(e).startswith("--scope must be"):
             die(2, f"oss: {e}")
         raise SystemExit(f"oss: {e}")
     except store.StoreError as e:
         raise SystemExit(f"oss: {e}")
-    say(f"oss pull: {r['written']} written, {r['already_local']} already local, {r['listed']} listed -> {a.out}/{a.scope}")
+    say(f"oss pull: {r['written']} written ({'PLAINTEXT, alg none' if r['alg'] == 'none' else 'encrypted, ' + r['alg']}), "
+        f"{r['already_local']} already local, {r['listed']} listed -> {a.out}/{a.scope}")
+    if r.get("left_plaintext"):
+        say(f"  NOTE: {r['left_plaintext']} object(s) already in {a.out} are still PLAINTEXT (alg none) and were not rewritten; see README, 'Migration'")
     for f in r["failed"][:20]:
         err(f"  failed: {f}")
     return 1 if r["failed"] else 0
@@ -1246,14 +1270,17 @@ def main(argv=None):
     cp.add_argument("--agent", type=_agent_name, help="agent name recorded in provenance (default: the harness name)")
     cp.add_argument("--project", action="append", help="claude: project dir name or workspace path (repeatable; default all)")
     cp.add_argument("--workspace", help="project directory whose CLAUDE.md / AGENTS.md / project settings to read")
-    cp.add_argument("--alg", default="none", help="envelope algorithm; capture writes local 'none' objects, `oss push` encrypts them as it uploads")
+    cp.add_argument("--plaintext", action="store_true", help="write UNENCRYPTED objects (alg none) instead of encrypting them at rest with this machine's local key; "
+                    "anyone who can read the --out directory can read your history")
+    cp.add_argument("--alg", default=None, help=argparse.SUPPRESS)
     cp.add_argument("--user-home", help=argparse.SUPPRESS)
     cp.set_defaults(fn=cmd_capture)
     hy = sub.add_parser("hydrate", help="write captured facts and conventions into CLAUDE.md or AGENTS.md in a marked block")
     hy.add_argument("--harness", required=True, action=_SingleValueAction, choices=["claude", "codex"],
                     type=_harness_type(["claude", "codex"]), metavar="{claude,codex}",
                     help="which harness's file to write: claude = CLAUDE.md, codex = AGENTS.md (same harnesses as capture)")
-    hy.add_argument("--in", dest="indir", help="directory written by `oss capture` (default ~/.oss/context)")
+    hy.add_argument("--in", dest="indir", help="directory written by `oss capture` (default ~/.oss/context); plaintext and locally encrypted objects both work, "
+                    "and a missing or wrong local key stops the run with nothing written")
     hy.add_argument("--workspace", required=True, help="existing directory holding the target CLAUDE.md / AGENTS.md; "
                     "it is never created: a path that does not exist, or is a file, is an error (exit 2) and nothing is written")
     hy.add_argument("--agent", type=_agent_name, help="record the block in this agent's manifest so `oss leave` removes it")
@@ -1263,7 +1290,7 @@ def main(argv=None):
     hy.add_argument("--remove", action="store_true", help="remove the block instead")
     hy.set_defaults(fn=cmd_hydrate)
     for name, helptext in (("push", "encrypt local captured objects on this machine and upload them to the network store"),
-                           ("pull", "download, verify and decrypt a scope from the network store into a capture-style tree")):
+                           ("pull", "download and verify a scope from the network store, then write it to --out on this machine, encrypted at rest with the local key (--plaintext to opt out)")):
         sp = sub.add_parser(name, help=helptext)
         sp.add_argument("--scope", required=True,
                         help="registry scope id (team_..., ent_... or grp_...; created and administered via the registry API or web console)")
@@ -1273,14 +1300,15 @@ def main(argv=None):
         sp.add_argument("--key-file", help="file holding the credential (default: the daemon config's store_key_file or hub_key_file)")
         sp.add_argument("--agent-id", help="agent id to present with a hub key (default: store_agent_id in the daemon config)")
         if name == "push":
-            sp.add_argument("--in", dest="indir", help="directory written by `oss capture` (default ~/.oss/context)")
+            sp.add_argument("--in", dest="indir", help="directory written by `oss capture` (default ~/.oss/context); locally encrypted objects are opened with this machine's local key, and push fails for any it cannot open")
             sp.add_argument("--from", dest="from_scope", default="personal",
                             help="which local capture scope to push into --scope (default: personal)")
             sp.set_defaults(fn=cmd_push)
         else:
-            sp.add_argument("--out", required=True, help="directory to write <scope>/<harness>/<type>/<yyyy>/<id>.json.enc into")
+            sp.add_argument("--out", required=True, help="directory on THIS machine to write <scope>/<harness>/<type>/<yyyy>/<id>.json.enc into; encrypted at rest with the local key unless --plaintext")
             sp.add_argument("--type", help="only this record type")
             sp.add_argument("--since", help="only records created at or after this ISO time")
+            sp.add_argument("--plaintext", action="store_true", help="write UNENCRYPTED objects (alg none) into --out instead of encrypting them at rest with this machine's local key")
             sp.set_defaults(fn=cmd_pull)
     un = sub.add_parser("uninstall", help=helptopics.UNINSTALL_HELP, description=helptopics.UNINSTALL_DESCRIPTION)
     un.add_argument("--dry-run", action="store_true", help="list exactly what would be unbound and removed, and change nothing")

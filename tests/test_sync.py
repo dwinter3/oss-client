@@ -5,6 +5,8 @@ from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _localkey_isolation import setUpModule, tearDownModule  # noqa: E402,F401  (temp OSS_HOME, no real Keychain)
 from oss import cli, files                      # noqa: E402
 from oss.sync import capture, envelope, hydrate, settings   # noqa: E402
 from oss.sync.redact import Redactor            # noqa: E402
@@ -377,8 +379,9 @@ class TestHydrate(T):
         manifest = []
         hydrate.hydrate("codex", out, t, manifest)
         from oss import paths
+        _prev_home = os.environ.get("OSS_HOME")
         os.environ["OSS_HOME"] = str(self.root / "ossh")
-        self.addCleanup(os.environ.pop, "OSS_HOME", None)
+        self.addCleanup(lambda p=_prev_home: os.environ.pop("OSS_HOME", None) if p is None else os.environ.__setitem__("OSS_HOME", p))
         adir = paths.agent_dir("demo")
         adir.mkdir(parents=True)
         (adir / "written.json").write_text(json.dumps(manifest))

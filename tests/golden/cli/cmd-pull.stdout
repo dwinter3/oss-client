@@ -1,6 +1,7 @@
 usage: oss pull [-h] --scope SCOPE [--tenant TENANT]
                 [--daemon-config DAEMON_CONFIG] [--key-file KEY_FILE]
                 [--agent-id AGENT_ID] --out OUT [--type TYPE] [--since SINCE]
+                [--plaintext]
 
 options:
   -h, --help            show this help message and exit
@@ -15,7 +16,12 @@ options:
                         config's store_key_file or hub_key_file)
   --agent-id AGENT_ID   agent id to present with a hub key (default:
                         store_agent_id in the daemon config)
-  --out OUT             directory to write
-                        <scope>/<harness>/<type>/<yyyy>/<id>.json.enc into
+  --out OUT             directory on THIS machine to write
+                        <scope>/<harness>/<type>/<yyyy>/<id>.json.enc into;
+                        encrypted at rest with the local key unless
+                        --plaintext
   --type TYPE           only this record type
   --since SINCE         only records created at or after this ISO time
+  --plaintext           write UNENCRYPTED objects (alg none) into --out
+                        instead of encrypting them at rest with this machine's
+                        local key
