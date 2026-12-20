@@ -120,20 +120,21 @@ class SignedUnset(NoMarker):
         self.assertFalse(any(self.stopped(res).values()))
         self.untouched()
 
-    def test_finding_b_signed_history_lines_are_delivered_by_every_reader_with_no_key_no_marker_and_signing_not_required(self):
-        # FINDING: the key and both markers are gone, the lines carry a mac, and the readers deliver them: there is no mac scan on the read path.
+    def test_finding_b_signed_history_lines_are_delivered_by_the_three_readers_with_no_key_no_marker_and_signing_not_required_but_the_daemon_now_refuses(self):
+        # FINDING (readers, still open: SEC-INBOX-READPATH-NOMARKER-02): the key and both markers are gone, the lines carry a mac, and the three readers
+        # deliver them. SEC-DAEMON-SIGNED-CHECK-01 flipped the daemon: a mac in the history means a key existed, so its delivery check counts nothing.
         self.history("signed")
         res = self.survey(["s-1"])
         self.assertEqual(res["pump"], ([SIGNED_TEXT], False))
         self.assertEqual(len(res["pull"][0]), 1)
         self.assertIn(SIGNED_TEXT, res["pull"][0][0])
         self.assertTrue(res["byid:s-1"][0])
-        self.assertEqual(res["daemon:s-1"], (True, False))
-        self.assertFalse(any(self.stopped(res).values()), "no reader stops or says anything about the missing key")
+        self.assertEqual(res["daemon:s-1"], (False, True), "FLIPPED on purpose (SEC-DAEMON-SIGNED-CHECK-01): not counted as delivered, and it says why")
+        self.assertFalse(any(v for k, v in self.stopped(res).items() if not k.startswith("daemon")), "no reader process stops or says anything about the missing key")
         self.untouched()
 
-    def test_finding_c_mixed_history_lines_signed_and_unsigned_are_all_delivered_when_the_key_is_gone_and_signing_is_not_required(self):
-        # FINDING: the ambiguous history is read exactly like an unsigned one.
+    def test_finding_c_mixed_history_lines_are_all_delivered_by_the_three_readers_when_the_key_is_gone_and_signing_is_not_required_but_the_daemon_now_refuses(self):
+        # FINDING (readers, still open): the ambiguous history is read exactly like an unsigned one. The daemon's check now fails closed on it (one mac is enough).
         self.history("mixed")
         res = self.survey(["u-1", "s-1", "u-2"])
         self.assertEqual(res["pump"], (["unsigned line", SIGNED_TEXT, "second unsigned"], False))
@@ -142,18 +143,19 @@ class SignedUnset(NoMarker):
             self.assertIn(text, joined)
         for mid in ("u-1", "s-1", "u-2"):
             self.assertTrue(res["byid:" + mid][0], mid)
-            self.assertEqual(res["daemon:" + mid], (True, False), mid)
-        self.assertFalse(any(self.stopped(res).values()))
+            self.assertEqual(res["daemon:" + mid], (False, True), mid)   # FLIPPED on purpose: not even the unsigned lines count, the history is ambiguous
+        self.assertFalse(any(v for k, v in self.stopped(res).items() if not k.startswith("daemon")))
         self.untouched()
 
-    def test_a_forged_unsigned_line_appended_to_a_keyless_markerless_inbox_is_delivered_too(self):
-        # the same hole seen from the attacker's side: delete the key and markers, append a line, and it is read as a message
+    def test_a_forged_unsigned_line_appended_to_a_keyless_markerless_inbox_is_read_by_the_pump_but_no_longer_suppresses_the_daemons_delivery(self):
+        # the same hole seen from the attacker's side: delete the key and markers, append a line, and the pump still reads it as a message (open:
+        # SEC-INBOX-READPATH-NOMARKER-02); the daemon no longer counts its id as delivered
         self.history("signed")
         with open(self.inbox, "a") as fh:
             fh.write(json.dumps({"id": "forged-1", "text": "FORGED"}) + "\n")
         texts, _ = self.r_pump()
         self.assertEqual(texts, [SIGNED_TEXT, "FORGED"])
-        self.assertTrue(self.r_daemon("forged-1")[0])
+        self.assertFalse(self.r_daemon("forged-1")[0])      # FLIPPED on purpose (SEC-DAEMON-SIGNED-CHECK-01)
 
     def test_no_reader_scans_for_a_mac_on_the_read_path(self):
         self.history("signed")
@@ -202,34 +204,35 @@ class SignedSet(NoMarker):
             self.assertEqual(res["byid:" + mid], ([], True), mid)
         self.untouched()
 
-    def check_daemon_finding(self, res, ids):
-        # FINDING: the daemon's delivery check (has/where/_ids) never consults `signed`: with no key at all it counts every line it finds as delivered,
-        # signed or not, even for a joined agent. The write path (inject) is the one that refuses without a key (pinned below).
+    def check_daemon_refuses(self, res, ids):
+        # FLIPPED on purpose (SEC-DAEMON-SIGNED-CHECK-01): the daemon's delivery check used to ignore `signed` and count every line as delivered with
+        # no key at all. For a signed agent it now counts nothing and logs inbox-key-unusable (the write path, inject, refuses too: pinned below).
         for mid in ids:
-            self.assertEqual(res["daemon:" + mid], (True, False), mid)
+            self.assertEqual(res["daemon:" + mid], (False, True), mid)
 
     def test_a_only_unsigned_lines_the_readers_stop_and_report_the_missing_key_when_signing_is_required(self):
         self.history("unsigned")
         res = self.survey(["u-1"])
         self.check_readers_stop(res, ["u-1"])
-        self.check_daemon_finding(res, ["u-1"])
+        self.check_daemon_refuses(res, ["u-1"])
 
     def test_b_signed_history_the_readers_stop_and_report_the_missing_key_when_signing_is_required(self):
         self.history("signed")
         res = self.survey(["s-1"])
         self.check_readers_stop(res, ["s-1"])
-        self.check_daemon_finding(res, ["s-1"])
+        self.check_daemon_refuses(res, ["s-1"])
 
     def test_c_mixed_history_the_readers_stop_and_report_the_missing_key_when_signing_is_required(self):
         self.history("mixed")
         res = self.survey(["u-1", "s-1", "u-2"])
         self.check_readers_stop(res, ["u-1", "s-1", "u-2"])
-        self.check_daemon_finding(res, ["u-1", "s-1", "u-2"])
+        self.check_daemon_refuses(res, ["u-1", "s-1", "u-2"])
 
-    def test_finding_the_daemon_delivery_check_counts_a_signed_history_line_as_delivered_with_no_key_even_for_a_signed_agent(self):
+    def test_the_daemon_delivery_check_counts_nothing_as_delivered_with_no_key_for_a_signed_agent(self):
+        # was test_finding_the_daemon_delivery_check_counts_a_signed_history_line_as_delivered_with_no_key_even_for_a_signed_agent
         self.history("signed")
-        self.assertTrue(self.chan(signed=True).has("s-1"))
-        self.assertEqual(self.chan(signed=True).where("s-1"), "channel")
+        self.assertFalse(self.chan(signed=True).has("s-1"))
+        self.assertIsNone(self.chan(signed=True).where("s-1"))
         self.untouched()
 
     def test_the_daemons_write_path_refuses_without_a_key_for_a_signed_agent_and_writes_nothing(self):
