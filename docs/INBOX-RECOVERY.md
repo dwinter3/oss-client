@@ -67,7 +67,7 @@ It makes a key that trusts **no** existing line and leaves both inbox files as t
 
 **The evidence scan** (`_carries_mac` in `oss/inbox_keyfile.py`) runs only when the key is absent. It reads the **whole file** (the inbox and the pull inbox, in 1 MiB chunks, in linear time: about 0.2 s per 20 MiB), so a signed line is found wherever it sits: after a long legacy prefix, or in the middle of a large file. It parses only lines that contain the bytes `mac`, skips a line over 262,144 bytes (the record cap) unparsed, and requires `mac` as a key of the line's top-level JSON object, so a message whose text mentions "mac" is not evidence. The answer is cached per (path, inode, size, mtime), so a poll loop or the daemon does not rescan an unchanged file (an append rescans once).
 
-**The hard cap.** A keyless, markerless inbox or pull inbox **larger than 256 MiB** (`MAC_SCAN_HARD_CAP`) is not scanned: it cannot be checked, so it is treated as **ambiguous** and refused exactly like a signed history (same "inbox key removed; run `oss recover-key --agent NAME --yes`" text), with one log line `inbox-key-scan-refused` (`reason` `too-large`, the file name, its size and the cap) per file state. A legacy inbox that large without a key is therefore refused until `oss recover-key`.
+**The hard cap.** A keyless, markerless inbox or pull inbox **larger than 256 MiB** (`MAC_SCAN_HARD_CAP`) is not scanned: it cannot be checked, so it is treated as **ambiguous** and refused exactly like a signed history (same "inbox key removed; run `oss recover-key --agent NAME --yes`" text), with one log line `inbox-key-scan-refused` (`reason` `too-large`, the file name, its size and the cap) per file state. A legacy inbox that large without a key is therefore refused until `oss recover-key`: **copy the messages you need out first; `oss recover-key` trusts no old line** (every old line is rejected afterwards).
 
 **Recovery** is unchanged and local: `oss recover-key --agent NAME --yes` (copy out any line you need first: every old line is rejected afterwards).
 
@@ -76,6 +76,7 @@ It makes a key that trusts **no** existing line and leaves both inbox files as t
 | Event | Level | `error_code` | Fields |
 |---|---|---|---|
 | `inbox-key-recreate-refused` | WARN | `W_INBOX_KEY_RECREATE_REFUSED` | `agent`, `recover` (the command) |
+| `inbox-key-scan-refused` | WARN | `W_INBOX_KEY_SCAN_REFUSED` | `reason` (`too-large`), `file` (the file name), `bytes` (its size), `cap` (256 MiB) | an inbox or pull inbox over the scan cap, with no key and no marker, cannot be checked for signed records and is refused like a signed history (once per file state) |
 | `inbox-key-recreated` | INFO | none | `agent` |
 | `inbox-key-recovered` | INFO | none | `agent`, `inbox_bytes`, `pull_bytes` |
 | `inbox-key-unusable` | ERROR | `E_INBOX_KEY_UNUSABLE` | `error` ("inbox key removed; run `oss recover-key --agent NAME --yes`", with the agent named, when a reader hits it) |

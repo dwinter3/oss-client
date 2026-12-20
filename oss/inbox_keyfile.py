@@ -213,7 +213,8 @@ def _carries_mac(path):
         return hit
     if st.st_size > MAC_SCAN_HARD_CAP:
         found = True
-        _owner._say("inbox-key-scan-refused", reason="too-large", file=os.path.basename(p), bytes=st.st_size, cap=MAC_SCAN_HARD_CAP)
+        if _owner is not None:               # inbox_keyfile imported on its own: the answer still stands, there is just no event hook
+            _owner._say("inbox-key-scan-refused", reason="too-large", file=os.path.basename(p), bytes=st.st_size, cap=MAC_SCAN_HARD_CAP)
     else:
         found = _scan_mac(p)
     if len(_MAC_CACHE) >= _MAC_CACHE_MAX:

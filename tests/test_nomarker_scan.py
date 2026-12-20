@@ -118,6 +118,41 @@ class Scan(NoMarker):
         took = _t.monotonic() - t0
         self.assertLess(took, 2.5, f"took {took:.2f} s")
 
+    def test_a_signed_record_on_the_last_line_without_a_trailing_newline_is_found(self):
+        line = self.signed_line().rstrip(b"\n")
+        with open(self.inbox, "wb") as fh:
+            fh.write((LINE % 0).encode() * 50 + line)
+        self.assertFalse(self.inbox.read_bytes().endswith(b"\n"))
+        self.assertTrue(kf._scan_mac(str(self.inbox)))          # mutation "ignore the final carry" returns False here
+        self.lose_key_and_markers()
+        self.assertTrue(kf._carries_mac(self.inbox))
+
+    def test_an_oversize_line_across_a_chunk_boundary_is_dropped_whole_its_tail_is_not_a_line(self):
+        # chunk 1 ends exactly where the oversize line's tail begins, and the tail is itself a valid object with a top-level "mac": if the scan did not
+        # keep dropping the oversize line after the boundary, it would parse that tail as a line and call it evidence.
+        filler = b'{"id":"f"}\n' * ((kf._MAC_CHUNK - 300000) // 11)
+        head = b"x" * (kf._MAC_CHUNK - len(filler))
+        self.assertGreater(len(head), kf._MAC_LINE_MAX)
+        tail = b'{"mac": "z"}'
+        with open(self.inbox, "wb") as fh:
+            fh.write(filler + head + tail + b"\n" + (LINE % 1).encode() * 10)
+        self.assertEqual(self.inbox.read_bytes().index(tail), kf._MAC_CHUNK, "the tail starts exactly at the chunk boundary")
+        self.assertFalse(kf._scan_mac(str(self.inbox)))
+        # the same file with the oversize line made short enough is evidence (the control: the tail text really would count)
+        with open(self.inbox, "wb") as fh:
+            fh.write(b'{"id":"f"}\n' + tail + b"\n")
+        self.assertTrue(kf._scan_mac(str(self.inbox)))
+
+    def test_inbox_keyfile_imported_alone_checks_an_over_cap_file_without_an_event_hook(self):
+        import subprocess
+        big = self.inbox.parent / "alone.jsonl"
+        with open(big, "wb") as fh:
+            fh.truncate(kf.MAC_SCAN_HARD_CAP + 1)
+        code = ("import sys; sys.path.insert(0, sys.argv[1]); import inbox_keyfile as kf; assert kf._owner is None; "
+                "print(kf._carries_mac(sys.argv[2]))")
+        r = subprocess.run([sys.executable, "-I", "-c", code, str(Path(kf.__file__).parent), str(big)], capture_output=True, text=True)
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, "True"), r.stderr)
+
     def test_a_mac_in_the_pull_inbox_only_is_enough(self):
         self.big_signed_history(1, which="pull")
         legacy_prefix(self.inbox, 1)                       # the main inbox is plain unsigned
