@@ -145,20 +145,16 @@ class WallClockLint(unittest.TestCase):
 
 class Helper(unittest.TestCase):
     def test_assert_within_checks_the_bound_and_skips_only_the_bound_while_tracing(self):
-        import os, tracemalloc
+        import os
         from unittest import mock
         from _timing import assert_within, bound, factor
-        assert_within(self, 1.0, 0.1)
-        with self.assertRaises(AssertionError):
-            assert_within(self, 1.0, 5.0)
-        started = not tracemalloc.is_tracing()
-        if started:
-            tracemalloc.start()
-        try:
+        import _timing
+        with mock.patch.object(_timing.tracemalloc, "is_tracing", return_value=False):      # whatever the run is doing, test both branches
+            assert_within(self, 1.0, 0.1)
+            with self.assertRaises(AssertionError):
+                assert_within(self, 1.0, 5.0)
+        with mock.patch.object(_timing.tracemalloc, "is_tracing", return_value=True):
             assert_within(self, 1.0, 5.0)           # tracing: the bound is not asserted
-        finally:
-            if started:
-                tracemalloc.stop()
         for env, want in (({}, 1.0), ({"OSS_TEST_TIME_FACTOR": "3"}, 3.0), ({"OSS_TEST_TIME_FACTOR": ""}, 1.0), ({"OSS_TEST_TIME_FACTOR": "x"}, 1.0),
                           ({"OSS_TEST_TIME_FACTOR": "0"}, 1.0), ({"OSS_TEST_TIME_FACTOR": "-2"}, 1.0)):
             with self.subTest(env=env), mock.patch.dict(os.environ, env):
