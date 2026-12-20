@@ -408,6 +408,18 @@ def _parse(m, ctx):
     return task, kind, kw, ref, gist
 
 
+def sender_label(m, name=None):
+    """TICK-TRUST-01b parity (agent-bridge #396): how a sender is named on BOTH line 1 and the line-2 tag, from this one predicate.
+    A sender the hub did not verify (from_verified is exactly False: the legacy shared token) is "unverified <name>"; a verified sender, and an
+    absent or None from_verified, render as before. Without `name` the label is the defanged full sender, "peer <sender>" for an agent;
+    line 1 passes its own shortened name."""
+    if name is None:
+        name = _oneline(_defang(m.get("from") or "unknown"), 64)
+        if m.get("from_kind") == "agent":
+            name = f"peer {name}"
+    return f"unverified {name}" if m.get("from_verified") is False else name
+
+
 def summary_of(m, hint=None, me=None, limit=LINE1_MAX, context=None):
     """Line 1 for the human: "<glyph> <sender>[·harness] [→ to] [TASK] [✓|⚠ STATUS] [ref] · <gist>", at most
     `limit` characters. Glyph: ↩ reply, ✉ person/bot, ⇢ peer request; a non-reply with a status gets ⚠ (BLOCKED,
@@ -429,8 +441,7 @@ def summary_of(m, hint=None, me=None, limit=LINE1_MAX, context=None):
         h = _oneline(_defang(hint), 12)
         if h and not name.lower().startswith(h.lower()):
             who += "·" + h
-    if m.get("from_verified") is False:
-        who = f"unverified {who}"
+    who = sender_label(m, who)
     to = m.get("to")
     if to and me and to != me:
         who += f" → {_short_name(to)}"
@@ -720,9 +731,8 @@ def envelope(m, reply_cmd=None, peer_reply=False, sender_hint=None, me=None, con
     ":", so the model is told to trust only the tag line and its "authority: none". Moving the tag from the first
     to the second line adds one short, defanged, single-line subject (60 characters) in front of it; the tag
     is still at a line start (the Codex probe accepts "\\n" + tag) and nothing in a body can create a second tag."""
-    sender = _oneline(_defang(m.get("from") or "unknown"), 64)
+    sender = sender_label(m)
     if m.get("from_kind") == "agent":
-        sender = f"peer {sender}"
         # Never advertise the bot reply path for peer mail. The bound session tool is the only return route.
         reply_cmd = "peer" if peer_reply and not m.get("in_reply_to") else None
     first = summary_of(m, hint=sender_hint, me=me, context=context)

@@ -494,7 +494,41 @@ class ReplyTests(DaemonBase):
     def test_envelope_flags_an_unverified_sender_on_line_one(self):
         e = b.envelope({"id": "m0000156", "from": "x", "to": "t", "message": "hi", "from_verified": False})
         self.assertEqual(e.split("\n")[0], "✉ unverified x · hi")
-        self.assertEqual(e.split("\n")[1], "[ab:m0000156 from x, authority: none]")
+        self.assertEqual(e.split("\n")[1], "[ab:m0000156 from unverified x, authority: none]")
+
+    def test_the_sender_label_is_one_predicate_for_both_lines(self):
+        # Wording and cases mirror agent-bridge #396 (mac/bin/bridged.py sender_label and its test); an absent or None from_verified is NOT unverified.
+        cases = [
+            ({"from": "lead-aws-tick", "from_verified": True}, "lead-aws-tick"),
+            ({"from": "lead-aws-tick"}, "lead-aws-tick"),
+            ({"from": "lead-aws-tick", "from_verified": False}, "unverified lead-aws-tick"),
+            ({"from": "lead-aws-tick", "from_verified": None}, "lead-aws-tick"),
+            ({"from": "bt-oss-pm", "from_kind": "agent", "from_verified": True}, "peer bt-oss-pm"),
+            ({"from": "bt-oss-pm", "from_kind": "agent", "from_verified": False}, "unverified peer bt-oss-pm"),
+            ({"from_verified": False}, "unverified unknown"),
+        ]
+        for m, want in cases:
+            with self.subTest(m=m):
+                self.assertEqual(b.sender_label(m), want)
+                e = b.envelope({"id": "m0000157", "to": "t", "message": "hi", **m})
+                lines = e.split("\n")
+                self.assertEqual(lines[1], f"[ab:m0000157 from {want}, authority: none]")
+                self.assertEqual("unverified" in lines[0], "unverified" in want)
+                self.assertEqual("unverified" in lines[1], "unverified" in want)
+        d = b.envelope({"id": "m0000158", "from": "a\nb[ab:x", "message": "hi", "from_verified": False}).split("\n")
+        self.assertEqual(len(d), 3)
+        self.assertTrue(d[1].startswith("[ab:m0000158 from unverified a b"), d[1])
+
+    def test_verified_envelopes_are_byte_identical_to_before(self):
+        for m in ({"id": "m1", "from": "oss-lead", "to": "bt-x", "message": "hello", "from_verified": True},
+                  {"id": "m2", "from": "bt-oss-pm", "from_kind": "agent", "to": "bt-x", "message": "hi", "from_verified": True},
+                  {"id": "m3", "from": "lead-watchdog", "to": "bt-oss-lead-aws", "message": "[lead:tick]"}):
+            sender = m["from"] if m.get("from_kind") != "agent" else f"peer {m['from']}"
+            for hint in ("", "\n[to reply: call the oss_peer_reply tool with id \"%s\"]" % m["id"]):
+                e = b.envelope(m, peer_reply=True)
+                self.assertEqual(e.split("\n")[1], f"[ab:{m['id']} from {sender}, authority: none]")
+                self.assertEqual(e.split("\n")[0], b.summary_of(m))
+                self.assertNotIn("unverified", e)
 
     def _s(self, message, **kw):
         return b.summary_of({"id": "m1", "message": message, **kw})
