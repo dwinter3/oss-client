@@ -1072,7 +1072,7 @@ class AdapterTests(unittest.TestCase):
             p.kill()
             p.communicate()   # reaps it and closes its pipes
         # a restarted channel resumes after the cursor: nothing is sent twice
-        self.assertEqual(Path(str(inbox) + ".cursor").read_text(), f"{inbox.stat().st_ino}:{inbox.stat().st_size}")
+        self.assertEqual(Path(str(inbox) + ".cursor").read_text().split(":")[:2], [str(inbox.stat().st_ino), str(inbox.stat().st_size)])
         self.assertFalse(a.available(), "the lock died with the process")
 
     def test_one_channel_per_inbox(self):

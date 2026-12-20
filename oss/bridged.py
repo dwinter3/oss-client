@@ -1461,8 +1461,10 @@ def pull_path_of(inbox):
 
 def _cursor_of(path):
     try:
-        ino, off = Path(str(path) + ".cursor").read_text().strip().split(":")
-        return int(ino), int(off)
+        f = Path(str(path) + ".cursor").read_text().strip().split(":")   # '<ino>:<off>' or '<ino>:<off>:<head_len>:<digest>'
+        if len(f) not in (2, 4):
+            raise ValueError("fields")
+        return int(f[0]), int(f[1])
     except (OSError, ValueError):
         return 0, 0
 

@@ -59,7 +59,7 @@ def caught_up(inbox):
     """The shim has surfaced everything in the inbox and recorded it (cursor at EOF)."""
     cur = Path(str(inbox) + ".cursor")
     try:
-        return cur.read_text() == f"{inbox.stat().st_ino}:{inbox.stat().st_size}"
+        return cur.read_text().split(":")[:2] == [str(inbox.stat().st_ino), str(inbox.stat().st_size)]
     except OSError:
         return False
 
