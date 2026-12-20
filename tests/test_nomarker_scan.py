@@ -112,10 +112,12 @@ class Scan(NoMarker):
         # and still far under the quadratic cost.
         with open(self.inbox, "wb") as fh:
             fh.write((b'{"id":"a","text":"x"}\n') * (20 * MIB // 22))
-        import time as _t
+        import time as _t, tracemalloc
         t0 = _t.monotonic()
         self.assertFalse(kf._scan_mac(str(self.inbox)))
         took = _t.monotonic() - t0
+        if tracemalloc.is_tracing():
+            return          # TEST-SIZECAP-TRACEMALLOC-01: tracing slows every allocation about 10x, so a wall-clock bound means nothing; the deterministic one-look-per-line test still runs
         self.assertLess(took, 2.5, f"took {took:.2f} s")
 
     def test_a_signed_record_on_the_last_line_without_a_trailing_newline_is_found(self):
