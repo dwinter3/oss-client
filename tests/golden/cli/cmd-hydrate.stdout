@@ -8,7 +8,9 @@ options:
                         which harness's file to write: claude = CLAUDE.md,
                         codex = AGENTS.md (same harnesses as capture)
   --in INDIR            directory written by `oss capture` (default
-                        ~/.oss/context)
+                        ~/.oss/context); plaintext and locally encrypted
+                        objects both work, and a missing or wrong local key
+                        stops the run with nothing written
   --workspace WORKSPACE
                         existing directory holding the target CLAUDE.md /
                         AGENTS.md; it is never created: a path that does not

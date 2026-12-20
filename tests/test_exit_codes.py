@@ -17,6 +17,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from test_cli import Env  # noqa: E402
+from _localkey_isolation import setUpModule, tearDownModule  # noqa: E402,F401
 
 
 def _row(cmd, code, argv, needle, before=None, cm=None):

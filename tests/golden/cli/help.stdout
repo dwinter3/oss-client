@@ -24,8 +24,9 @@ positional arguments:
                   AGENTS.md in a marked block
     push          encrypt local captured objects on this machine and upload
                   them to the network store
-    pull          download, verify and decrypt a scope from the network store
-                  into a capture-style tree
+    pull          download and verify a scope from the network store, then
+                  write it to --out on this machine, encrypted at rest with
+                  the local key (--plaintext to opt out)
     uninstall     remove the oss client from this machine: unbind agents, then
                   delete the managed venv, shim, ~/.oss state and OSS service
                   files
