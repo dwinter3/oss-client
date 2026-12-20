@@ -1,6 +1,6 @@
-"""TEST-INBOX-XREPO-01b: oss-client's own inbox readers accept the fixture set that agent-bridge's readers accept (agent-bridge #414).
+"""TEST-INBOX-XREPO-01b: oss-client's own inbox readers accept the fixture set that the hosted service's readers accept (hosted-service #414).
 
-tests/fixtures/inbox-xrepo/ is vendored from agent-bridge (README: commit and sha256 per file). The key is SYNTHETIC (bytes 100..131). Every oss-client
+tests/fixtures/inbox-xrepo/ is vendored from the hosted service repo (README: commit and sha256 per file). The key is SYNTHETIC (bytes 100..131). Every oss-client
 reader of inbox records must accept every expected MAC and legacy digest: oss/inbox_sig.py (inbox_rec_ok, inbox_mac, reject_reason, digest_prefix),
 the channel pump's Verifier (oss/oss_mcp.py) and the daemon's delivery check ClaudeChannel.has (oss/bridged.py). A one-byte change to a record, a key
 byte, an expected MAC, a legacy byte or the slot digest makes each reader disagree. Offline: temp files only; no Keychain, no network, no real key."""
@@ -26,7 +26,7 @@ def vendored_hashes():
 
 
 def _drift_message(name):
-    return (f"tests/fixtures/inbox-xrepo/{name} no longer matches the sha256 in its README. Re-vendor tests/fixtures/inbox-xrepo/ from agent-bridge "
+    return (f"tests/fixtures/inbox-xrepo/{name} no longer matches the sha256 in its README. Re-vendor tests/fixtures/inbox-xrepo/ from the hosted service repo "
             "(do not edit it by hand), then update the commit and the table in the README.")
 
 

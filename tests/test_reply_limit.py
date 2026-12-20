@@ -1,4 +1,4 @@
-"""REPLY-GRANT-01f: the hub (agent-bridge #427) accepts at most 3 distinct replies to one peer parent and refuses the next with
+"""REPLY-GRANT-01f: the hub (hosted-service #427) accepts at most 3 distinct replies to one peer parent and refuses the next with
 409 {"error": "reply limit reached for this message", "code": "E_CONFLICT"}. The client must show that as a clear error and never retry it.
 
 Where the retry used to happen: a peer reply is queued in the daemon's ledger (peer_out) and pushed to the hub; a 409 that is not "id conflict" stayed

@@ -106,4 +106,4 @@ Memory: the readers read in 64 KiB chunks and stop keeping a line once it passes
 
 ## How we test this
 
-`tests/test_inbox_sig.py` and `tests/test_inbox_hmac.py` pin the MAC bytes and the legacy rules. `tests/test_inbox_xrepo.py` (#110) runs these readers over the fixture set vendored from agent-bridge (`tests/fixtures/inbox-xrepo/`, with its source commit and sha256 per file), so oss-client and agent-bridge accept the same MACs and legacy digests, and a one-byte change to a record, key, MAC, legacy byte or slot digest is refused by every reader. The fixture key is synthetic.
+`tests/test_inbox_sig.py` and `tests/test_inbox_hmac.py` pin the MAC bytes and the legacy rules. `tests/test_inbox_xrepo.py` (#110) runs these readers over the fixture set vendored from the hosted service repo (`tests/fixtures/inbox-xrepo/`, with its source commit and sha256 per file), so oss-client and the hosted service's readers accept the same MACs and legacy digests, and a one-byte change to a record, key, MAC, legacy byte or slot digest is refused by every reader. The fixture key is synthetic.
