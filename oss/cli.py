@@ -46,7 +46,14 @@ def vtuple(text):
 # --------------------------------------------------------------------------- shared lookups
 
 def daemon_cfg(args, remember=True):
-    path = paths.daemon_config_path(getattr(args, "daemon_config", None))
+    typed = getattr(args, "daemon_config", None) or os.environ.get("OSS_DAEMON_CONFIG") or paths.global_config().get("daemon_config")
+    try:
+        path = paths.daemon_config_path(getattr(args, "daemon_config", None))
+    except SystemExit as e:
+        # GRM-135: name the path as the user gave it (home-relative if under home), not the resolved absolute path
+        if typed and str(e).startswith("oss: daemon config ") and str(e).endswith(" not found"):
+            raise SystemExit(f"oss: daemon config {_pretty(typed)} not found") from None
+        raise
     cfg = json.loads(path.read_text())
     cur = paths.global_config()
     if remember and cur.get("daemon_config") != str(path):
@@ -126,7 +133,7 @@ def ask_share_logs(a, cfg_path, cfg):
         cur["ship_logs"] = on
         files.atomic_write(Path(cfg_path), json.dumps(cur, indent=2) + "\n", 0o600)
         cfg["ship_logs"] = on
-        say(f"  log sharing {'ON' if on else 'off'} (ship_logs in {cfg_path}); a daemon already running applies it at its next start")
+        say(f"  log sharing {'ON' if on else 'off'} (ship_logs in {_pretty(cfg_path)}); a daemon already running applies it at its next start")
     except (OSError, ValueError) as e:
         err(f"oss: could not record the log-sharing choice ({e}); it stays off")
 
@@ -241,7 +248,7 @@ def cmd_join(a):
             die(1, f"{paths.NO_DAEMON_CONFIG}\n  Next: oss join --harness {a.harness} --agent {name} --daemon-config PATH/TO/bridged.json")
         cfg_path, cfg = None, {}
     if name in cfg.get("agents", {}):
-        raise SystemExit(f"oss: {name!r} is wired by hand in {cfg_path}; use `oss adopt` (planned), not join")
+        raise SystemExit(f"oss: {name!r} is wired by hand in {_pretty(cfg_path)}; use `oss adopt` (planned), not join")
     sock = socket_of(cfg)
     exe, ver = version_of(*[mod.binary()[0]], mod.binary()[1])
     need = MIN_VERSIONS.get(a.harness)
@@ -268,14 +275,14 @@ def cmd_join(a):
         except OSError:
             h = None
         if not h or not h.get("ok"):
-            raise SystemExit(f"oss: the OSS daemon is not answering on {sock}.\n"
+            raise SystemExit(f"oss: the OSS daemon is not answering on {_pretty(sock)}.\n"
                              f"  It must run a build with agents.d reload. If it is stopped, start it first; I never restart it for you.")
     dropin = (bridged.agents_dir(cfg, cfg_path) if cfg_path else Path("agents.d")) / f"{name}.json"
     token_file = adir / "token"
     binary = dropins.recorded_binary(exe) if spec.get("adapter") in bridged.DROPIN_EXEC_KEYS else None
     bad = bridged.check_spec(dict(spec), {"binary": binary})   # the same path rules the daemon applies at load time
     if bad and not a.dry_run:
-        die(1, f"oss: refusing to join {name}: {bad[1]} is not an acceptable path ({bad[0]}). "
+        die(1, f"oss: refusing to join {name}: {_pretty(bad[1])} is not an acceptable path ({bad[0]}). "
                f"The daemon only runs absolute, non-world-writable harness binaries from $OSS_HOME/bin, the managed venv, or the one found on PATH at join time.")
     if a.dry_run:
         return _join_preview(a, mod, ctx, scope, cfg_path, sock, dropin, token_file, notes, cfg, session_note)
@@ -754,7 +761,7 @@ def cmd_status(a):
     if not payload["daemon"]["running"]:
         say(_STATUS_DAEMON_DOWN)
     for ad in agents_raw:
-        say(f"{ad['name']}\t{ad['harness']}\t{ad['scope']}\t{ad['workspace']}")
+        say(f"{ad['name']}\t{ad['harness']}\t{ad['scope']}\t{_pretty(ad['workspace'])}")
     return 0
 
 
@@ -887,7 +894,7 @@ def cmd_hydrate(a):
         die(2, f"oss: {e}")
     except ValueError as e:
         die(2, f"oss: {e}")
-    say(f"oss hydrate ({a.harness}) -> {s['file']}: {'written' if s['changed'] else 'unchanged'}; "
+    say(f"oss hydrate ({a.harness}) -> {_pretty(s['file'])}: {'written' if s['changed'] else 'unchanged'}; "
         f"{s['used']} record(s) used, {s['skipped_same_harness']} skipped (same harness), {s['truncated']} truncated")
     return 0
 
@@ -926,7 +933,7 @@ def cmd_push(a):
     from .sync import store
     client, tenant = store_client(a)
     indir = a.indir or str(paths.home() / "context")
-    say(f"oss push: local scope {a.from_scope!r} in {indir} -> registry scope {a.scope} (encrypted on this machine)")
+    say(f"oss push: local scope {a.from_scope!r} in {_pretty(indir)} -> registry scope {a.scope} (encrypted on this machine)")
     try:
         r = store.push(client, a.scope, indir, tenant, a.from_scope, say=say)
     except ValueError as e:
