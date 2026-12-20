@@ -76,12 +76,29 @@ The key errors a person sees: "inbox key is missing; re-run `oss join --agent NA
 ## Limits
 
 - **Same user.** Every harness runs as you. A process that can read `<inbox>.key` can sign. The check stops blind appends and workspace-confined harnesses, not a same-user process that reads the key.
-- **No record size cap.** The readers parse each line as JSON whatever its length. The signature covers the fields, not the line's size. Display is capped separately (a hook shows at most 4000 characters of one message; `oss_inbox` with its id returns the full text).
+- **Record size.** A line over 262,144 bytes is rejected by every reader before JSON or MAC work (see "Record size limit" below). Display is capped separately (a hook shows at most 4000 characters of one message; `oss_inbox` with its id returns the full text).
 - **1 MiB framed digest.** For a legacy prefix over 1 MiB only its length, the first 64 KiB and the last 64 KiB are hashed; a change confined to the middle still matches. Real legacy prefixes are small.
 - **First look is trusted** (the upgrade step); a truncate-and-refill before any reader looks cannot be told from the original.
 - **Non-owner readers** drop or upgrade a slot in memory only.
 - **At-least-once** after a bad cursor (above).
 - **Not accepted:** a record with a `mac` that is not 64 lowercase hex characters, a wrong field type, a bad HMAC, or a `to` for another agent; an unsigned record outside the legacy prefix; any record while a joined agent's key is missing, loose, foreign, a symlink or corrupt (readers read nothing and say so; they do not fall back to accepting everything). A machine that never created a key and has `AB_INBOX_SIGNED` unset still reads records as before.
+
+### Record size limit
+
+Every reader (the channel pump, the pull reader and `oss_inbox` list, `oss_inbox` with an id, and the daemon's delivery check) refuses a line longer than **262,144 bytes** (`MAX_RECORD_BYTES` in `oss/inbox_sig.py`; the line is the record's JSON without its newline). A line of exactly that length is read; one byte more is not.
+
+Where the number comes from, starting at the hub's own limit (a message is at most 16,000 code points, `MAX_CHARS` in the hub handler):
+
+| Part | Bytes |
+|---|---|
+| Message text: 16,000 code points at the worst escaping the daemon's `json.dumps` can produce (a control character is 6 bytes; an astral character is 4 UTF-8 bytes) | 96,000 |
+| Vision description the hub appends to the delivered text: 4 images at 1,500 tokens each, 6 bytes a token (an allowance: the hub does not bound a model's bytes per token) | 36,000 |
+| Envelope text and record fields: the tag and summary lines, sender, `in_reply_to`, `respond_by`, the reply hint, `id`, `from`, `to` (names are at most 128 characters), `at`, `seq`, a 64-hex `mac` and the keys | 16,384 allowance |
+| Total | 148,384, rounded up to 262,144 (2^18) |
+
+The cap is deliberately generous: it exists to stop megabyte lines, not long messages. A rejected line is logged as `inbox-record-rejected` with `reason` `size` and its `offset` (the daemon also logs `file`); the line is never parsed, so the log carries no text, id or sender. The reader skips it and carries on: the pump and the pull reader move their cursor past it, `oss_inbox` with an id answers "not found" as it does for any rejected line, and the daemon does not count it as delivered. An oversize line is rejected before the legacy rule is looked at, so a line inside the legacy prefix is refused too.
+
+Memory: the readers read in 64 KiB chunks and stop keeping a line once it passes the cap, so one huge line costs at most the cap plus a chunk however long it is. A last line with no newline yet is left alone, even if it is already over the cap, until its newline arrives; then it is rejected.
 
 ## How we test this
 

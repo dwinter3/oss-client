@@ -1671,39 +1671,43 @@ class ClaudeChannel:
         """(id, end offset) for each whole, VERIFIED record in path, reading at most `limit` bytes. A forged record must not
         count: otherwise appending a fake with a future message id would make the daemon think the real one was delivered."""
         try:
-            with open(path, "rb") as fh:
-                st_file = os.fstat(fh.fileno())
-                data = fh.read() if limit is None else fh.read(limit)
-                ino = st_file.st_ino
-                file_size = st_file.st_size
+            fh = open(path, "rb")
         except FileNotFoundError:
             return
-        try:
-            k = read_inbox_key(inbox_key_path(self.inbox))
-        except InboxKeyError as e:
-            log("inbox-key-unusable", error=str(e)[:80])
-            return
-        role = "pull" if Path(path) == self.pull_inbox else "inbox"
-        key_path = inbox_key_path(self.inbox)
-        if k is not None:
-            _sig.observe(key_path, k["legacy"], role, ino, file_size, path)
-        off = 0
-        while b"\n" in data:
-            line, data = data.split(b"\n", 1)
-            off += len(line) + 1
+        with fh:
+            st_file = os.fstat(fh.fileno())
+            ino = st_file.st_ino
+            file_size = st_file.st_size
             try:
-                rec = json.loads(line)
-            except ValueError:
-                continue
-            if not (isinstance(rec, dict) and rec.get("id")):
-                continue
+                k = read_inbox_key(inbox_key_path(self.inbox))
+            except InboxKeyError as e:
+                log("inbox-key-unusable", error=str(e)[:80])
+                return
+            role = "pull" if Path(path) == self.pull_inbox else "inbox"
+            key_path = inbox_key_path(self.inbox)
             if k is not None:
-                why = _sig.reject_reason(k["key"], k["legacy"], role, self.agent or None, rec, ino, off,
-                                         path, file_size, key_path)
-                if why:
-                    log("inbox-record-rejected", reason=why, offset=off, file=Path(path).name)
+                _sig.observe(key_path, k["legacy"], role, ino, file_size, path)
+            off = 0
+            end = file_size if limit is None else min(limit, file_size)
+            # SEC-INBOX-SIZECAP-01: bounded lines (inbox_sig.iter_lines); an oversize one is rejected before json and MAC work, never held in memory
+            for _at, n, line in _sig.iter_lines(fh, 0, end):
+                off += n
+                if line is None:
+                    log("inbox-record-rejected", reason="size", offset=off, file=Path(path).name)
                     continue
-            yield str(rec["id"]), off
+                try:
+                    rec = json.loads(line)
+                except ValueError:
+                    continue
+                if not (isinstance(rec, dict) and rec.get("id")):
+                    continue
+                if k is not None:
+                    why = _sig.reject_reason(k["key"], k["legacy"], role, self.agent or None, rec, ino, off,
+                                             path, file_size, key_path)
+                    if why:
+                        log("inbox-record-rejected", reason=why, offset=off, file=Path(path).name)
+                        continue
+                yield str(rec["id"]), off
 
     def where(self, msg_id):
         mid = str(msg_id)

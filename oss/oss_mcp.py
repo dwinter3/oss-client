@@ -348,45 +348,47 @@ def channel_pump(inbox, stop=None, poll=0.2, delay=0.0):
                         ver.legacy.pop(ver.role, None)           # in-process even when this reader cannot rewrite the key file
                     _sig.observe(ver.key_path, ver.legacy, ver.role, st.st_ino, st.st_size, inbox)
                 with open(inbox, "rb") as fh:
-                    fh.seek(offset)
-                    data = fh.read(st.st_size - offset)
-                if offset == 0 and not hdig and data:
-                    first = data[:CURSOR_HEAD]
-                    hlen, hdig = len(first), hashlib.sha256(first).hexdigest()
-                while b"\n" in data:
-                    line, data = data.split(b"\n", 1)
-                    try:
-                        rec = json.loads(line)
-                    except ValueError:
-                        rec = None
-                    if ver is not None and rec is not None:
-                        why = ver.reject_reason(rec, st.st_ino, offset + len(line) + 1, inbox, st.st_size)
-                        if why:
-                            _reject(why, offset)
+                    if offset == 0 and not hdig and st.st_size:
+                        first = fh.read(min(CURSOR_HEAD, st.st_size))
+                        hlen, hdig = len(first), hashlib.sha256(first).hexdigest()
+                    # SEC-INBOX-SIZECAP-01: bounded lines; one longer than MAX_RECORD_BYTES is measured and skipped, never held or parsed
+                    for _at, n, line in _sig.iter_lines(fh, offset, st.st_size):
+                        if line is None:
+                            _reject("size", offset)
                             rec = None
-                    mid = str(rec.get("id", "")) if isinstance(rec, dict) else ""
-                    emitted = False
-                    if mid and mid in seen:
-                        _log("channel-duplicate-suppressed", id=mid)
-                    elif isinstance(rec, dict) and rec.get("text"):
-                        event = {"jsonrpc": "2.0", "method": "notifications/claude/channel",
-                                 "params": {"content": str(rec["text"]), "meta": {"message_id": str(rec.get("id", ""))}}}
-                        try:
-                            write(event)
-                        except Exception as e:  # noqa: BLE001
-                            # The client cannot be reached: exit, which drops the lock, so the daemon holds new mail.
-                            _log("channel-stdout-failed", error=type(e).__name__)
+                        else:
+                            try:
+                                rec = json.loads(line)
+                            except ValueError:
+                                rec = None
+                            if ver is not None and rec is not None:
+                                why = ver.reject_reason(rec, st.st_ino, offset + n, inbox, st.st_size)
+                                if why:
+                                    _reject(why, offset)
+                                    rec = None
+                        mid = str(rec.get("id", "")) if isinstance(rec, dict) else ""
+                        emitted = False
+                        if mid and mid in seen:
+                            _log("channel-duplicate-suppressed", id=mid)
+                        elif isinstance(rec, dict) and rec.get("text"):
+                            event = {"jsonrpc": "2.0", "method": "notifications/claude/channel",
+                                     "params": {"content": str(rec["text"]), "meta": {"message_id": str(rec.get("id", ""))}}}
+                            try:
+                                write(event)
+                            except Exception as e:  # noqa: BLE001
+                                # The client cannot be reached: exit, which drops the lock, so the daemon holds new mail.
+                                _log("channel-stdout-failed", error=type(e).__name__)
+                                os._exit(0)
+                            emitted = True
+                            seen.add(mid)   # after the event, before the cursor: a crash between them can only repeat
+                        else:
+                            _log("channel-skipped-record", offset=offset + n)
+                        # The offset moves only after the event is out; a failed cursor write re-sends this one record.
+                        _write_cursor(cur_path, ino, offset + n, hlen, hdig)
+                        offset += n
+                        if ONCE and emitted:
+                            sys.stdout.flush()
                             os._exit(0)
-                        emitted = True
-                        seen.add(mid)   # after the event, before the cursor: a crash between them can only repeat
-                    else:
-                        _log("channel-skipped-record", offset=offset + len(line) + 1)
-                    # The offset moves only after the event is out; a failed cursor write re-sends this one record.
-                    _write_cursor(cur_path, ino, offset + len(line) + 1, hlen, hdig)
-                    offset += len(line) + 1
-                    if ONCE and emitted:
-                        sys.stdout.flush()
-                        os._exit(0)
         except OSError as e:
             _log("channel-pump-error", error=type(e).__name__)
         except Exception as e:  # noqa: BLE001
@@ -517,23 +519,25 @@ def _unread(path, ver=None, cur=None):
         off = 0
     if ver is not None:
         _sig.observe(ver.key_path, ver.legacy, ver.role, st.st_ino, st.st_size, path)
-    with open(path, "rb") as fh:
-        fh.seek(off)
-        data = fh.read(st.st_size - off)
     out, pos = [], off
-    while b"\n" in data:
-        line, data = data.split(b"\n", 1)
-        pos += len(line) + 1
-        try:
-            rec = json.loads(line)
-        except ValueError:
-            rec = None
-        if ver is not None and rec is not None:
-            why = ver.reject_reason(rec, st.st_ino, pos, path, st.st_size)
-            if why:
-                _reject(why, pos - len(line) - 1)
+    with open(path, "rb") as fh:
+        # SEC-INBOX-SIZECAP-01: bounded lines (see inbox_sig.iter_lines); an oversize one is rejected before json and MAC work and stepped over
+        for _at, n, line in _sig.iter_lines(fh, off, st.st_size):
+            pos += n
+            if line is None:
+                _reject("size", pos - n)
+                out.append((None, pos))
+                continue
+            try:
+                rec = json.loads(line)
+            except ValueError:
                 rec = None
-        out.append((rec if isinstance(rec, dict) and rec.get("text") else None, pos))
+            if ver is not None and rec is not None:
+                why = ver.reject_reason(rec, st.st_ino, pos, path, st.st_size)
+                if why:
+                    _reject(why, pos - n)
+                    rec = None
+            out.append((rec if isinstance(rec, dict) and rec.get("text") else None, pos))
     return out, st.st_ino
 
 
@@ -619,8 +623,11 @@ def find_message(inbox, msg_id):
                 ino, pos = st_file.st_ino, 0
                 if ver is not None:
                     _sig.observe(ver.key_path, ver.legacy, ver.role, ino, st_file.st_size, path)
-                for line in fh:
-                    pos += len(line)
+                for _at, n, line in _sig.iter_lines(fh, 0, st_file.st_size):    # SEC-INBOX-SIZECAP-01: bounded lines
+                    pos += n
+                    if line is None:
+                        _reject("size", pos - n)
+                        continue
                     try:
                         rec = json.loads(line)
                     except ValueError:
@@ -628,7 +635,7 @@ def find_message(inbox, msg_id):
                     if ver is not None and isinstance(rec, dict):
                         why = ver.reject_reason(rec, ino, pos, path, st_file.st_size)
                         if why:
-                            _reject(why, pos - len(line))   # OC-INBOX-REJECT-LOG-01: logged like the list path; the caller still just gets "not found"
+                            _reject(why, pos - n)   # OC-INBOX-REJECT-LOG-01: logged like the list path; the caller still just gets "not found"
                             continue
                     if isinstance(rec, dict) and rec.get("text") and _safe_id(rec.get("id")) == want:
                         return render(rec)
