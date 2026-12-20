@@ -1,4 +1,4 @@
-usage: oss doctor [-h] [--agent AGENT] [--json]
+usage: oss doctor [-h] [--agent AGENT] [--json] [--report]
 
 The diagnostic checklist. `oss status` is the short list of agents joined on
 this machine; this command is not that list. Always runs its checks, with or
@@ -14,3 +14,10 @@ options:
   --agent AGENT  check only this agent (default: every agent joined on this
                  machine)
   --json         print the results as JSON instead of text
+  --report       print a redacted plain-text diagnostic for a bug report
+                 (version, OS, harnesses found, agent count, daemon reachable,
+                 last error); exit 0 if nothing failed, 1 if a check failed
+
+Help and bug reports: https://github.com/dwinter3/oss-client/issues. Run `oss
+doctor --report` and paste its output; home paths, tokens and URLs are
+redacted and no message text is included.

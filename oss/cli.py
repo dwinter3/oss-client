@@ -572,6 +572,9 @@ def _machine_checks():
 
 
 def cmd_doctor(a):
+    if a.report:
+        from . import report
+        return report.run()
     if a.agent:
         reject_placeholder_name(a.agent, joined_ok=True)
         if a.json:
@@ -1162,7 +1165,8 @@ def main(argv=None):
                 + "Approve an enterprise join request with POST /v1/enterprises/{ent}/requests/{hum},\n"
                 + "and a bilateral link with POST /v1/scopes/{root}/links (both sides call it).\n"
                 + "Claude Code's launch dialog is confirmed in the terminal; a machine admin can pre-approve\n"
-                + "the oss channel plugin in Claude Code managed-settings.json (allowedChannelPlugins).")
+                + "the oss channel plugin in Claude Code managed-settings.json (allowedChannelPlugins).\n\n"
+                + helptopics.SUPPORT)
     sub = p.add_subparsers(dest="cmd", required=True, metavar="COMMAND", parser_class=argparse.ArgumentParser)
     hp = sub.add_parser("help", help="help topics: `oss help messaging` says where send, reply, inbox, search and the rest live")
     hp.add_argument("topic", nargs="?", type=_help_topic_type(sub.choices),
@@ -1202,9 +1206,12 @@ def main(argv=None):
     l.add_argument("--yes", action="store_true", help="with --all: do not ask for confirmation")
     l.add_argument("--keep-binding", action="store_true", help="keep the agent's hub binding and token file, so a later `oss join` of the same name reuses them; the harness config edits and the daemon drop-in are still undone and its settings file (agent.json) is removed")
     l.set_defaults(fn=cmd_leave)
-    d = sub.add_parser("doctor", help=helptopics.DOCTOR_HELP, description=helptopics.DOCTOR_DESCRIPTION)
+    d = sub.add_parser("doctor", help=helptopics.DOCTOR_HELP, description=helptopics.DOCTOR_DESCRIPTION,
+                       epilog=helptopics.SUPPORT)
     d.add_argument("--agent", type=_agent_name, help="check only this agent (default: every agent joined on this machine)")
     d.add_argument("--json", action="store_true", help="print the results as JSON instead of text")
+    d.add_argument("--report", action="store_true", help="print a redacted plain-text diagnostic for a bug report (version, OS, harnesses "
+                   "found, agent count, daemon reachable, last error); exit 0 if nothing failed, 1 if a check failed")
     d.set_defaults(fn=cmd_doctor)
     s = sub.add_parser("status", help=helptopics.STATUS_HELP, description=helptopics.STATUS_DESCRIPTION)
     sg = s.add_mutually_exclusive_group()

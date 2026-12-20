@@ -51,6 +51,8 @@ COMMON_OPTIONS = ("Common options (run `oss <command> --help` for all of them):\
                   "  whoami  [--json]\n"
                   "  update  [--from WHEEL] [--tag TAG] [--rollback] [--pin VERSION | --unpin]\n"
                   "  self-install --wheel WHEEL")
+SUPPORT = ("Help and bug reports: https://github.com/dwinter3/oss-client/issues. Run `oss doctor --report` and paste its output;\n"
+           "home paths, tokens and URLs are redacted and no message text is included.")
 
 MESSAGING_EPILOG = ("Sending and reading messages: the oss command only sets things up. Messaging itself happens inside your\n"
                     "agent (MCP tools) or in the web console. Run `oss help messaging` for where each job lives.\n"
