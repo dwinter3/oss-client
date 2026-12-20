@@ -119,7 +119,7 @@ When a joined agent's inbox key is deleted and the inbox has bytes in it, nothin
 
 > `oss join: inbox key removed; run `oss recover-key --agent NAME --yes`. The inbox was left untouched and nothing was changed.`
 
-(NAME is the agent.) The way back is `oss recover-key --agent NAME --yes`: it makes a new key that trusts no line already in the inbox and leaves the inbox files as they are. It is local only, with no prompt: without `--yes` it is exit 2 and does nothing.
+(NAME is the agent.) With no key and no marker, the text names the reason instead: "signed history but no key; run `oss recover-key --agent NAME --yes`" (a signed record is in the inbox) or "inbox too large to verify; run `oss recover-key --agent NAME --yes`" (a file over the 256 MiB scan cap); see INBOX-RECOVERY.md. The way back is `oss recover-key --agent NAME --yes`: it makes a new key that trusts no line already in the inbox and leaves the inbox files as they are. It is local only, with no prompt: without `--yes` it is exit 2 and does nothing.
 
 ```
 $ oss recover-key --agent sunny

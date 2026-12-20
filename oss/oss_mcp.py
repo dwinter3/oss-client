@@ -100,9 +100,10 @@ class Verifier:
             # SEC-INBOX-READPATH-NOMARKER-02: signing is not required here, but a signed record in either inbox file proves a key existed. Then "no key" is
             # not "legacy": whoever deleted the key and both markers could have appended lines. Refuse exactly like a lost key (nothing delivered,
             # one rate-limited inbox-key-recreate-refused line naming `oss recover-key`). An unsigned-only history is still delivered. The scan is cached.
-            if _sig._carries_mac(inbox) or _sig._carries_mac(_sig._pull_beside(inbox)):
-                _sig.log_refused(path)
-                raise _sig.InboxKeyLost(_sig.lost_text(path))
+            why = _sig.keyless_reason(inbox, _sig._pull_beside(inbox))
+            if why:
+                _sig.log_refused(path, why)
+                raise _sig.InboxKeyLost(_sig.lost_text(path, why), why)
             return None
         if kind == "unreadable":
             raise InboxKeyError(f"inbox key unreadable: {payload}") from None
