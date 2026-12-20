@@ -60,6 +60,8 @@ oss leave --agent NAME
 | 1 | The command ran, but a check warned or failed, nothing was captured or hydrated, or the environment is not ready. No agents joined is a doctor warning: exit 1, and the output names `oss join`. |
 | 2 | Usage or validation: bad or missing arguments, a positional name on `oss doctor` (pass `--agent`), an invalid or placeholder name, a future or unparseable `--since`, a bad path, or a harness that does not match the joined agent. |
 
+The full contract, with real examples of each kind of error (did-you-mean, the add-agent hint, a dry-run plan, the hydrate layout error), is in [docs/CLI-ERRORS.md](docs/CLI-ERRORS.md). Error messages show paths as you typed them or as `~/...`, and a dry run never writes or contacts the hub.
+
 ## Your first message
 
 The `oss` command sets up your machine; it does not send messages. You send and read them from inside your agent (the OSS MCP tools) or in the web console. `oss help messaging` prints the same map as this section.
