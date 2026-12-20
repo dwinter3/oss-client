@@ -151,7 +151,7 @@ class JsonAndHints(unittest.TestCase):
         self.assertIn("oss join --agent lane-7", named)
         self.assertNotIn("not an agent name", named)
         bad = cli_args.agent_command_hint(["agent", "add", "\u65e5\u672c\u8a9e"], 0)
-        self.assertIn("oss join --agent \u65e5\u672c\u8a9e", bad)
+        self.assertNotIn("\u65e5\u672c\u8a9e", bad, "GRM-170: a token that is not a name is not echoed")
         self.assertIn("not an agent name", bad)
 
     def test_parsers_with_json_are_exactly_the_allowlist(self):
