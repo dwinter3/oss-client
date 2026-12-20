@@ -15,6 +15,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "oss"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _timing import assert_within  # noqa: E402
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 import bridged as b  # noqa: E402
 import test_bridged as tb  # noqa: E402
 
@@ -145,7 +147,7 @@ class LsofCacheTests(unittest.TestCase):
             t_start = time.monotonic()
             for _ in range(10):
                 self.assertFalse(agent.available())  # returns stale cached value without blocking
-            self.assertLess(time.monotonic() - t_start, 0.2)
+            assert_within(self, 0.2, time.monotonic() - t_start)
             self.assertEqual(state["calls"], 3)
             release_lsof.set()
             t_leader.join(timeout=2.0)
@@ -266,19 +268,19 @@ class LsofCacheTests(unittest.TestCase):
                 r_hello = _sock_req(sock_path, {"op": "hello"})
                 dt_hello = time.monotonic() - t0
                 self.assertTrue(r_hello["ok"])
-                self.assertLess(dt_hello, 1.0)
+                assert_within(self, 1.0, dt_hello)
 
                 t1 = time.monotonic()
                 r_status = _sock_req(sock_path, {"op": "status"})
                 dt_status = time.monotonic() - t1
                 self.assertTrue(r_status["ok"])
-                self.assertLess(dt_status, 1.0)
+                assert_within(self, 1.0, dt_status)
 
                 t2 = time.monotonic()
                 r_reply = _sock_req(sock_path, {"op": "reply", "id": "m-test-1", "message": "still responsive"})
                 dt_reply = time.monotonic() - t2
                 self.assertTrue(r_reply["ok"])
-                self.assertLess(dt_reply, 1.0)
+                assert_within(self, 1.0, dt_reply)
 
                 # Hung lsof must time out promptly (0.35s) rather than hanging for 30s
                 self.assertTrue(bg_done.wait(timeout=2.0), "hung lsof did not time out")

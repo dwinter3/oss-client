@@ -16,6 +16,8 @@ import time
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _timing import assert_within  # noqa: E402
 from oss.sync.redact import Redactor  # noqa: E402
 
 
@@ -376,7 +378,7 @@ class PropertyTests(unittest.TestCase):
                 self.assertEqual(out2, out1, f"non-idempotent output in case #{total} ({kind})")
 
         self.assertEqual(total, 600)
-        self.assertLess(time.monotonic() - t0, 5.0, "property test exceeded 5s budget")
+        assert_within(self, 5.0, time.monotonic() - t0, "property test exceeded 5s budget")
 
 
 if __name__ == "__main__":
