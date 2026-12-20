@@ -82,7 +82,7 @@ class Daemon(NoMarker):
         self.logs.clear()
         ch = self.chan(signed=False)
         self.assertFalse(ch.has("m-real"))
-        self.assertIn("holds signed records", self.events()[0]["error"])
+        self.assertIn("signed history but no key", self.events()[0]["error"])   # was "holds signed records" (OC-INBOX-EVIDENCE-TEXT-01)
         self.assertIn("oss recover-key", self.events()[0]["error"])
         with self.assertRaises(sig.InboxKeyError):
             ch.inject("the real message", "m-real", "lead")     # ensure_inbox_key refuses over a nonempty inbox that carried a mac

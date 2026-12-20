@@ -20,7 +20,14 @@ class InboxKeyError(Exception):
 
 class InboxKeyLost(InboxKeyError):
     """SEC-INBOX-RECREATE-01: the key existed before (its marker, or a signed record, proves it) and is gone. Nothing is delivered and no key is made
-    on its own: the lines in the inbox cannot be told from lines an attacker added after deleting the key. `oss recover-key` is the way back."""
+    on its own: the lines in the inbox cannot be told from lines an attacker added after deleting the key. `oss recover-key` is the way back.
+    `reason` (OC-INBOX-EVIDENCE-TEXT-01) says which: "lost" (the key's marker proves it existed), "signed" (no key and no marker, but a signed record is
+    in the inbox) or "too-large" (no key, and a file too big to check for signed records); the message is the matching text."""
+    reason = "lost"
+
+    def __init__(self, message="", reason="lost"):
+        super().__init__(message)
+        self.reason = reason
 
 
 def inbox_key_path(inbox):
@@ -107,9 +114,29 @@ def classify_key(path):
 LOST_TEXT = "inbox key removed; run `oss recover-key --agent NAME --yes`"   # short on purpose: the key-unusable lines cut at 80 characters
 
 
-def lost_text(key_path):
-    """LOST_TEXT with the agent named (the directory that holds the key)."""
-    return LOST_TEXT.replace("NAME", _agent_of(key_path))
+SIGNED_TEXT = "signed history but no key; run `oss recover-key --agent NAME --yes`"             # all three <= 80 characters with a name up to ~12 long
+TOOLARGE_TEXT = "inbox too large to verify; run `oss recover-key --agent NAME --yes`"
+REFUSAL_TEXTS = {"lost": LOST_TEXT, "signed": SIGNED_TEXT, "too-large": TOOLARGE_TEXT}
+
+
+def lost_text(key_path, reason="lost"):
+    """The refusal text for `reason` with the agent named (the directory that holds the key). "lost" is LOST_TEXT, as before."""
+    return REFUSAL_TEXTS[reason].replace("NAME", _agent_of(key_path))
+
+
+def keyless_reason(*inbox_files):
+    """For a keyless, markerless inbox: None when no file carries evidence (legacy, unsigned: delivered), "signed" when a file has a signed record,
+    "too-large" when the only evidence is a file over MAC_SCAN_HARD_CAP (it cannot be checked)."""
+    hits = [p for p in inbox_files if _carries_mac(p)]
+    if not hits:
+        return None
+    for p in hits:
+        try:
+            if os.path.getsize(os.path.expanduser(str(p))) <= MAC_SCAN_HARD_CAP:
+                return "signed"
+        except OSError:
+            pass
+    return "too-large"
 
 
 def read_inbox_key(path):
@@ -299,14 +326,14 @@ def ensure_inbox_key(inbox, pull_inbox=None):
     return _create_new(path, inbox, pull_inbox or _pull_beside(inbox), lost=(kind == "lost"))
 
 
-def log_refused(key_path):
+def log_refused(key_path, reason="lost"):
     """One rate-limited `inbox-key-recreate-refused` line (per key path, at most once per REFUSE_LOG_EVERY seconds): the agent and the recovery command.
     Called wherever a lost key is met: creation, the readers and the daemon, so the line is there whichever notices first."""
     now = _CLOCK()
     if now - _REFUSED_AT.get(key_path, -1e18) >= REFUSE_LOG_EVERY:
         _REFUSED_AT[key_path] = now
         agent = _agent_of(key_path)
-        _owner._say("inbox-key-recreate-refused", agent=agent, recover=f"oss recover-key --agent {agent} --yes")
+        _owner._say("inbox-key-recreate-refused", agent=agent, recover=f"oss recover-key --agent {agent} --yes", **({} if reason == "lost" else {"why": reason}))
 
 
 def inbox_key_preflight(inbox, pull_inbox=None):
@@ -315,17 +342,18 @@ def inbox_key_preflight(inbox, pull_inbox=None):
     kind, _ = classify_key(path)
     if kind in ("absent", "lost"):
         pull = pull_inbox or _pull_beside(inbox)
-        if (kind == "lost" or _carries_mac(inbox) or _carries_mac(pull)) and _nonempty(inbox, pull):
-            log_refused(path)
-            raise InboxKeyLost(lost_text(path))
+        why = "lost" if kind == "lost" else keyless_reason(inbox, pull)
+        if why and _nonempty(inbox, pull):
+            log_refused(path, why)
+            raise InboxKeyLost(lost_text(path, why), why)
 
 
 def _create_new(path, inbox, pull, lost):
-    prior = lost or was_keyed(path) or _carries_mac(inbox) or _carries_mac(pull)
-    if prior:
+    why = "lost" if (lost or was_keyed(path)) else keyless_reason(inbox, pull)
+    if why:
         if _nonempty(inbox, pull):
-            log_refused(path)
-            raise InboxKeyLost(lost_text(path))
+            log_refused(path, why)
+            raise InboxKeyLost(lost_text(path, why), why)
         made = _create_key(path, {})
         _owner._say("inbox-key-recreated", agent=_agent_of(inbox))
         return made

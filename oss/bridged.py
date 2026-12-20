@@ -1731,8 +1731,9 @@ class ClaudeChannel:
         `oss join`: the agent signs (the spec's inbox_signed, which is also what the shim exports as AB_INBOX_SIGNED), or an inbox file carries a "mac"."""
         if self.signed:
             return "inbox key is missing; re-run `oss join --agent " + (self.agent or "NAME") + "`"
-        if _sig._carries_mac(self.inbox) or _sig._carries_mac(self.pull_inbox):
-            return "inbox key is missing but the inbox holds signed records; run `oss recover-key --agent " + (self.agent or "NAME") + " --yes`"
+        why = _sig.keyless_reason(self.inbox, self.pull_inbox)
+        if why:
+            return _sig.REFUSAL_TEXTS[why].replace("NAME", self.agent or "NAME")
         return None
 
     def _log_keyless(self, text):
