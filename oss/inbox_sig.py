@@ -48,6 +48,7 @@ keyed_marker_path = _kf.keyed_marker_path
 log_refused = _kf.log_refused
 lost_text = _kf.lost_text
 keyless_reason = _kf.keyless_reason
+KEYLOG_TEXT_MAX = _kf.KEYLOG_TEXT_MAX
 REFUSAL_TEXTS = _kf.REFUSAL_TEXTS
 read_inbox_key = _kf.read_inbox_key
 recover_inbox_key = _kf.recover_inbox_key

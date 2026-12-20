@@ -344,7 +344,7 @@ def channel_pump(inbox, stop=None, poll=0.2, delay=0.0):
                 try:
                     ver = Verifier.load(inbox, "inbox")
                 except InboxKeyError as e:
-                    fields = keylog.fail(str(e)[:120])
+                    fields = keylog.fail(str(e)[:_sig.KEYLOG_TEXT_MAX])
                     if fields:
                         _log("inbox-key-unusable", **fields)   # nothing is consumed: the cursor stays until the key is back
                     time.sleep(max(poll, 1.0))
@@ -845,7 +845,7 @@ def inbox_tool(args):
     try:
         out = _inbox_tool(args)
     except InboxKeyError as e:
-        fields = limiter.fail(str(e)[:120])
+        fields = limiter.fail(str(e)[:_sig.KEYLOG_TEXT_MAX])
         if fields:
             _log("inbox-key-unusable", **fields)   # at most once per 60 s per inbox, then `suppressed`; the answer below is the same every call
         return True, f"the inbox cannot be verified ({e}); no message was read"
