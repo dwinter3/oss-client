@@ -306,13 +306,22 @@ class IterLines(unittest.TestCase):
                 fh.write(b"ok\n")
                 fh.write(b"y" * (16 * 1024 * 1024) + b"\n")
                 fh.write(b"after\n")
-            tracemalloc.start()
+            # Robust under PYTHONTRACEMALLOC (TEST-SIZECAP-TRACEMALLOC-01): if tracing is already on, it is someone else's, so do not restart or stop it and do not
+            # trust its global peak (it holds every earlier test's high-water mark, 56 MB seen). Measure a DELTA: reset the peak right before the measured call and
+            # compare the peak with what was already traced at that moment.
+            already = tracemalloc.is_tracing()
+            if not already:
+                tracemalloc.start()
             try:
+                tracemalloc.reset_peak()
+                base, _ = tracemalloc.get_traced_memory()
                 with open(p, "rb") as fh:
                     got = list(sig.iter_lines(fh, 0, p.stat().st_size))
-                _, peak = tracemalloc.get_traced_memory()
+                _, top = tracemalloc.get_traced_memory()
+                peak = top - base
             finally:
-                tracemalloc.stop()
+                if not already:
+                    tracemalloc.stop()
         self.assertEqual([(a, n, ln) for a, n, ln in got], [(0, 3, b"ok"), (3, 16 * 1024 * 1024 + 1, None), (3 + 16 * 1024 * 1024 + 1, 6, b"after")])
         self.assertLess(peak, 2 * CAP + 4 * sig.READ_CHUNK, peak)
 
