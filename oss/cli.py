@@ -696,7 +696,7 @@ def _status_snapshot(now=None):
             agents_raw.append(ad)
     sock = _status_socket(agents_raw)
     daemon_running, daemon_version = False, None
-    loaded, up, seen_map = set(), set(), {}
+    loaded, up, seen_map, held_key = set(), set(), {}, {}
     if sock:
         try:
             st = ask(sock, {"op": "status"}, timeout=2)
@@ -707,6 +707,8 @@ def _status_snapshot(now=None):
                 up = set(st.get("up") or [])
                 if isinstance(st.get("last_seen"), dict):
                     seen_map = st["last_seen"]
+                if isinstance(st.get("held_key"), dict):
+                    held_key = st["held_key"]
         except (OSError, ValueError):
             pass
     now_iso = _iso_utc(time.time() if now is None else now)
@@ -730,7 +732,11 @@ def _status_snapshot(now=None):
                 last_seen = _iso_utc(os.path.getmtime(ad["inbox"]))
             except OSError:
                 pass
-        agents.append({"name": name, "harness": harness, "state": state, "last_seen": last_seen})
+        row = {"name": name, "harness": harness, "state": state, "last_seen": last_seen}
+        hk = held_key.get(name)
+        if isinstance(hk, dict) and hk.get("count"):       # SEC-DAEMON-HOLD-RECOVER-01: only when something is held, so the usual output is unchanged
+            row["held_for_key"] = {"count": int(hk["count"]), "reason": str(hk.get("reason") or "")}
+        agents.append(row)
     payload = {
         "version": __version__,
         "daemon": {"running": daemon_running, "version": daemon_version},
@@ -760,6 +766,10 @@ def cmd_status(a):
         say(_STATUS_DAEMON_DOWN)
     for ad in agents_raw:
         say(f"{ad['name']}\t{ad['harness']}\t{ad['scope']}\t{_pretty(ad['workspace'])}")
+    for ag in payload["agents"]:
+        h = ag.get("held_for_key")
+        if h:
+            say(f"{ag['name']}: {h['count']} message(s) held, inbox key {h['reason']}; run `oss recover-key --agent {ag['name']} --yes`")
     return 0
 
 
