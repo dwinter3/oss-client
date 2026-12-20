@@ -274,6 +274,32 @@ class SeenIds:
         self.ids.add(msg_id)
 
 
+_KEYLOG_CLOCK = time.monotonic   # a test replaces this
+
+
+class KeyLogLimiter:
+    """OC-INBOX-KEYLOG-RATE-01: the pump retries an unusable key about once a second. Log the first failure at once, then the same text at most once
+    per `every` seconds with `suppressed` = how many lines were held back. A different text logs at once; ok() (a recovery) resets it. The clock is
+    injectable."""
+
+    def __init__(self, clock=time.monotonic, every=60.0):
+        self.clock, self.every = clock, every
+        self.text, self.at, self.held = None, 0.0, 0
+
+    def ok(self):
+        self.text, self.held = None, 0
+
+    def fail(self, text):
+        """The fields to log now, or None to hold this one back."""
+        now = self.clock()
+        if self.text is None or text != self.text or now - self.at >= self.every:
+            held = self.held if text == self.text else 0
+            self.text, self.at, self.held = text, now, 0
+            return {"error": text, **({"suppressed": held} if held else {})}
+        self.held += 1
+        return None
+
+
 ONCE = False   # --once: exit after the first message has been written and its cursor saved
 
 
@@ -290,6 +316,7 @@ def channel_pump(inbox, stop=None, poll=0.2, delay=0.0):
     if dead:
         _sig.drop_legacy(inbox + ".key", "inbox")
     seen = SeenIds(inbox + ".seen")
+    keylog = KeyLogLimiter(lambda: _KEYLOG_CLOCK())
     while not (stop and stop.is_set()):
         try:
             try:
@@ -307,9 +334,12 @@ def channel_pump(inbox, stop=None, poll=0.2, delay=0.0):
                 try:
                     ver = Verifier.load(inbox, "inbox")
                 except InboxKeyError as e:
-                    _log("inbox-key-unusable", error=str(e)[:120])   # nothing is consumed: the cursor stays until the key is back
+                    fields = keylog.fail(str(e)[:120])
+                    if fields:
+                        _log("inbox-key-unusable", **fields)   # nothing is consumed: the cursor stays until the key is back
                     time.sleep(max(poll, 1.0))
                     continue
+                keylog.ok()
                 if ver is not None:
                     if dead:
                         ver.legacy.pop(ver.role, None)           # in-process even when this reader cannot rewrite the key file
@@ -592,8 +622,11 @@ def find_message(inbox, msg_id):
                         rec = json.loads(line)
                     except ValueError:
                         continue
-                    if ver is not None and isinstance(rec, dict) and ver.reject_reason(rec, ino, pos, path, st_file.st_size):
-                        continue
+                    if ver is not None and isinstance(rec, dict):
+                        why = ver.reject_reason(rec, ino, pos, path, st_file.st_size)
+                        if why:
+                            _reject(why, pos - len(line))   # OC-INBOX-REJECT-LOG-01: logged like the list path; the caller still just gets "not found"
+                            continue
                     if isinstance(rec, dict) and rec.get("text") and _safe_id(rec.get("id")) == want:
                         return render(rec)
         except OSError:
