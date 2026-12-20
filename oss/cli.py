@@ -1267,6 +1267,8 @@ def main(argv=None):
                 + "and a bilateral link with POST /v1/scopes/{root}/links (both sides call it).\n"
                 + "Claude Code's launch dialog is confirmed in the terminal; a machine admin can pre-approve\n"
                 + "the oss channel plugin in Claude Code managed-settings.json (allowedChannelPlugins).\n\n"
+                + "Docs: https://github.com/dwinter3/oss-client/tree/main/docs (CLI-ERRORS.md: exit codes and errors;\n"
+                + "INBOX-SIGNING.md and INBOX-RECOVERY.md: the inbox key and a lost key).\n\n"
                 + helptopics.SUPPORT)
     sub = p.add_subparsers(dest="cmd", required=True, metavar="COMMAND", parser_class=_SubParser)
     hp = sub.add_parser("help", help="help topics: `oss help messaging` says where send, reply, inbox, search and the rest live")
@@ -1322,7 +1324,7 @@ def main(argv=None):
                     help="print one compact line per agent (name, harness, state, last_seen)")
     s.set_defaults(fn=cmd_status)
     run_harnesses = ["claude", "opencode", "agy", "codex", "grok", "kimi"]
-    r = sub.add_parser("run", help="launch a harness with the right flags",
+    r = sub.add_parser("run", help="start a joined agent's Claude Code with its OSS channel flags",
                        description="Launch a joined harness. With no Claude Code managed allowlist, confirm its "
                                    "channel dialog in the terminal; oss never answers it. A machine admin can "
                                    "pre-approve the oss plugin in managed-settings.json (allowedChannelPlugins).",
