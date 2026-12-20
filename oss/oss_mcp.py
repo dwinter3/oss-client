@@ -60,8 +60,8 @@ class Verifier:
     """What one reader needs to judge records of one inbox file. Verifier.load returns None when this agent has no key and
     does not require one (a machine that never upgraded: records are accepted as before)."""
 
-    def __init__(self, key, legacy, role, expect_to):
-        self.key, self.legacy, self.role, self.expect_to = key, legacy, role, expect_to
+    def __init__(self, key, legacy, role, expect_to, key_path=None):
+        self.key, self.legacy, self.role, self.expect_to, self.key_path = key, legacy, role, expect_to, key_path
 
     @classmethod
     def load(cls, inbox, role):
@@ -79,12 +79,13 @@ class Verifier:
             raise InboxKeyError("inbox key is not an owner-only regular file; re-run `oss join`")
         if kind == "corrupt":
             raise InboxKeyError("inbox key file is corrupt; re-run `oss join`") from None
-        return cls(payload["key"], payload["legacy"], role, os.environ.get("AB_AGENT") or None)
+        return cls(payload["key"], payload["legacy"], role, os.environ.get("AB_AGENT") or None, path)
 
-    def reject_reason(self, rec, ino, end):
+    def reject_reason(self, rec, ino, end, path=None, file_size=None):
         """None when the record may be delivered, else why not. Migration rule: a record with no mac is accepted only when it
-        lies wholly inside the part of the same file that existed when the key was created."""
-        return _sig.reject_reason(self.key, self.legacy, self.role, self.expect_to, rec, ino, end)
+        lies wholly inside the part of the same file that existed when the key was created, and that part still matches."""
+        return _sig.reject_reason(self.key, self.legacy, self.role, self.expect_to, rec, ino, end,
+                                  path, file_size, self.key_path)
 
 
 def _reject(reason, offset):
@@ -181,6 +182,7 @@ def channel_pump(inbox, stop=None, poll=0.2, delay=0.0):
             if st.st_ino != ino or st.st_size < offset:
                 if ino:
                     _log("channel-inbox-replaced")
+                    _sig.note_cursor(inbox + ".key", "inbox", ino, offset, st.st_ino, st.st_size)
                 ino, offset = st.st_ino, 0
             if st.st_size > offset:
                 try:
@@ -189,6 +191,8 @@ def channel_pump(inbox, stop=None, poll=0.2, delay=0.0):
                     _log("inbox-key-unusable", error=str(e)[:120])   # nothing is consumed: the cursor stays until the key is back
                     time.sleep(max(poll, 1.0))
                     continue
+                if ver is not None:
+                    _sig.observe(ver.key_path, ver.legacy, ver.role, st.st_ino, st.st_size)
                 with open(inbox, "rb") as fh:
                     fh.seek(offset)
                     data = fh.read(st.st_size - offset)
@@ -199,7 +203,7 @@ def channel_pump(inbox, stop=None, poll=0.2, delay=0.0):
                     except ValueError:
                         rec = None
                     if ver is not None and rec is not None:
-                        why = ver.reject_reason(rec, st.st_ino, offset + len(line) + 1)
+                        why = ver.reject_reason(rec, st.st_ino, offset + len(line) + 1, inbox, st.st_size)
                         if why:
                             _reject(why, offset)
                             rec = None
@@ -354,6 +358,8 @@ def _unread(path, ver=None):
         return [], 0
     if st.st_ino != ino or st.st_size < off:
         off = 0
+    if ver is not None:
+        _sig.observe(ver.key_path, ver.legacy, ver.role, st.st_ino, st.st_size)
     with open(path, "rb") as fh:
         fh.seek(off)
         data = fh.read(st.st_size - off)
@@ -366,7 +372,7 @@ def _unread(path, ver=None):
         except ValueError:
             rec = None
         if ver is not None and rec is not None:
-            why = ver.reject_reason(rec, st.st_ino, pos)
+            why = ver.reject_reason(rec, st.st_ino, pos, path, st.st_size)
             if why:
                 _reject(why, pos - len(line) - 1)
                 rec = None
@@ -398,7 +404,18 @@ def pull_messages(inbox, mode=None, limit=PULL_LIMIT, mark=True, budget=None, pe
         lfd = os.open(path + ".cursor.lock", os.O_RDWR | os.O_CREAT, 0o600)
         try:
             fcntl.flock(lfd, fcntl.LOCK_EX)
-            ver = Verifier.load(inbox, "pull" if path == pull_path_of(inbox) else "inbox")   # InboxKeyError: nothing is read or marked
+            role = "pull" if path == pull_path_of(inbox) else "inbox"
+            try:
+                st_now = os.stat(path)
+            except OSError:
+                st_now = None
+            # Drop before load. The key lives beside the channel inbox, never beside the pull file, and a
+            # verifier already in memory would keep a slot this rewrite just removed.
+            if st_now is not None:
+                saved_ino, saved_pos = _read_cursor(path + ".cursor")
+                _sig.note_cursor(os.path.expanduser(inbox) + ".key", role,
+                                 saved_ino, saved_pos, st_now.st_ino, st_now.st_size)
+            ver = Verifier.load(inbox, role)   # InboxKeyError: nothing is read or marked
             items, ino = _unread(path, ver)
             new_off, stopped = None, False
             for rec, end in items:
@@ -430,14 +447,17 @@ def find_message(inbox, msg_id):
         ver = Verifier.load(inbox, "pull" if path == pull_path_of(inbox) else "inbox")
         try:
             with open(path, "rb") as fh:
-                ino, pos = os.fstat(fh.fileno()).st_ino, 0
+                st_file = os.fstat(fh.fileno())
+                ino, pos = st_file.st_ino, 0
+                if ver is not None:
+                    _sig.observe(ver.key_path, ver.legacy, ver.role, ino, st_file.st_size)
                 for line in fh:
                     pos += len(line)
                     try:
                         rec = json.loads(line)
                     except ValueError:
                         continue
-                    if ver is not None and isinstance(rec, dict) and ver.reject_reason(rec, ino, pos):
+                    if ver is not None and isinstance(rec, dict) and ver.reject_reason(rec, ino, pos, path, st_file.st_size):
                         continue
                     if isinstance(rec, dict) and rec.get("text") and _safe_id(rec.get("id")) == want:
                         return render(rec)
