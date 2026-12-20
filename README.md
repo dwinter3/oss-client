@@ -30,6 +30,8 @@ export PATH="$HOME/.oss/bin:$PATH"
 
 The checksum proves the wheel matches the release; the attestation proves it was built by this repository's GitHub Actions workflow from a tagged commit. `oss update` repeats both checks before installing a new version, supports `--rollback` and `--pin X`, and never restarts your daemon.
 
+For `dwinter3/oss-client`, any failed attestation verification, including a network or API error, stops the update before installation. Other repositories warn and continue after the sha256 check. Downloading a release requires `gh`; [install GitHub CLI](https://cli.github.com/) to fetch releases and verify provenance. If `gh` is unavailable only at the optional provenance step, the update warns and continues with the verified checksum.
+
 ## Use
 
 The daemon's endpoints, queue and credentials come from the daemon config (`bridged.json`) you receive when you sign up for OpenSubspace. Nothing about the hosted service is baked into this repository: the first `join` needs `--daemon-config`, which is then remembered.
@@ -50,7 +52,7 @@ oss leave --agent NAME
 
 `oss --help` states the same convention in one line. There is no exit 3: a missing daemon config, a daemon that is not answering, and a harness binary that is not on PATH are exit 1, the same as any other command that ran and could not finish.
 
-`oss update` and `oss self-install` follow the same convention. A malformed wheel name or path is exit 2. Missing `uv` or `gh`, network or install failures, a checksum mismatch, failed smoke tests, and a rollback with no previous version are exit 1.
+`oss update` and `oss self-install` follow the same convention. A malformed wheel name or path is exit 2. Missing `uv` or `gh`, network or install failures, a checksum mismatch, failed attestation verification for `dwinter3/oss-client`, failed smoke tests, and a rollback with no previous version are exit 1. Unattested repositories and a missing optional `gh` provenance check warn and continue after checksum verification.
 
 | Code | When |
 |---|---|

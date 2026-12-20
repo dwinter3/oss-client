@@ -53,7 +53,7 @@ def _install_step_fails():
 
 
 @contextlib.contextmanager
-def _release(download=0, wheel=False, sums=False, matching=True, attestation=0):
+def _release(download=0, wheel=False, sums=False, matching=True, attestation=0, gh_after_download=True):
     def run(argv, **_kwargs):
         if argv[1:3] == ["release", "download"]:
             if not download:
@@ -66,7 +66,8 @@ def _release(download=0, wheel=False, sums=False, matching=True, attestation=0):
                     (dest / "SHA256SUMS").write_text(f"{digest}  {name}\n", encoding="utf-8")
             return subprocess.CompletedProcess(argv, download, stdout="", stderr="network down")
         return subprocess.CompletedProcess(argv, attestation, stdout="", stderr="attestation mismatch")
-    with mock.patch("oss.installer.shutil.which", return_value="/fake/gh"), \
+    gh_paths = ["/fake/gh", "/fake/gh" if gh_after_download else None]
+    with mock.patch("oss.installer.shutil.which", side_effect=gh_paths), \
          mock.patch("oss.installer.subprocess.run", side_effect=run):
         yield
 
@@ -233,6 +234,9 @@ class ExitCodeTable(Env):
             ("no single wheel", 1, ("update",), "no single wheel", _release),
             ("missing checksums", 1, ("update",), "no SHA256SUMS", lambda: _release(wheel=True)),
             ("checksum mismatch", 1, ("update",), "sha256 mismatch", lambda: _release(wheel=True, sums=True, matching=False)),
+            ("attested verification failed", 1, ("update",),
+             "attestation verification failed for dwinter3/oss-client; not installing",
+             lambda: _release(wheel=True, sums=True, attestation=1)),
             ("install smoke failed", 1, ("self-install", "--wheel", str(wheel)), "smoke test failed", lambda: _smoke(False)),
             ("update smoke failed", 1, ("update", "--from", str(wheel)), "rolled back", lambda: _smoke(False)),
             ("nothing to roll back", 1, ("update", "--rollback"), "nothing to roll back", contextlib.nullcontext),
@@ -243,6 +247,60 @@ class ExitCodeTable(Env):
                 rc, out, err = self.run_cli(*argv)
             self.assertEqual(rc, code, out + err)
             self.assertIn(needle, out + err)
+
+
+class AttestationGateTests(Env):
+    def _update(self, repo="dwinter3/oss-client", attestation=0, matching=True, gh_after_download=True):
+        with _release(wheel=True, sums=True, matching=matching, attestation=attestation,
+                      gh_after_download=gh_after_download), \
+             mock.patch("oss.installer.install_wheel") as install, \
+             mock.patch("oss.installer.switch", return_value=0) as switch:
+            rc, out, err = self.run_cli("update", "--repo", repo)
+        return rc, out, err, install, switch
+
+    def test_attested_repo_passes_and_installs(self):
+        rc, out, _err, install, switch = self._update()
+        self.assertEqual(rc, 0, out)
+        self.assertIn("attestation: verified", out)
+        install.assert_called_once()
+        switch.assert_called_once_with("1.2.3")
+
+    def test_attested_repo_failure_installs_nothing_and_preserves_shim(self):
+        shim = self.ossh / "bin" / "oss-shim"
+        before = shim.read_bytes()
+        seeded = sorted(p.name for p in (self.ossh / "versions").glob("*"))
+        rc, _out, err, install, switch = self._update(attestation=1)
+        self.assertEqual(rc, 1, err)
+        self.assertIn("attestation verification failed for dwinter3/oss-client; not installing", err)
+        install.assert_not_called()
+        switch.assert_not_called()
+        self.assertEqual(shim.read_bytes(), before)
+        self.assertEqual(sorted(p.name for p in (self.ossh / "versions").glob("*")), seeded)   # nothing new under versions/
+
+    def test_unattested_repo_warns_and_continues(self):
+        rc, _out, err, install, switch = self._update(repo="example/no-attest", attestation=1)
+        self.assertEqual(rc, 0, err)
+        self.assertIn("attestation: not verifiable for example/no-attest (sha256 verified); continuing without provenance", err)
+        install.assert_called_once()
+        switch.assert_called_once_with("1.2.3")
+
+    def test_missing_gh_at_provenance_step_warns_and_continues(self):
+        rc, _out, err, install, switch = self._update(gh_after_download=False)
+        self.assertEqual(rc, 0, err)
+        self.assertIn("gh not found; skipping attestation check (sha256 verified). Install gh to verify provenance", err)
+        install.assert_called_once()
+        switch.assert_called_once_with("1.2.3")
+
+    def test_checksum_mismatch_fails_in_every_attestation_mode(self):
+        for repo, gh_after_download in (("dwinter3/oss-client", True), ("example/no-attest", True),
+                                        ("dwinter3/oss-client", False)):
+            with self.subTest(repo=repo, gh_after_download=gh_after_download):
+                rc, _out, err, install, switch = self._update(repo=repo, matching=False,
+                                                              gh_after_download=gh_after_download)
+                self.assertEqual(rc, 1, err)
+                self.assertIn("sha256 mismatch", err)
+                install.assert_not_called()
+                switch.assert_not_called()
 
 
 if __name__ == "__main__":
