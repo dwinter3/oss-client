@@ -1,6 +1,6 @@
 """OC-INBOX-EVIDENCE-TEXT-01: a keyless inbox is refused with the text that matches WHY: "lost" (the key's marker proves it existed: LOST_TEXT, unchanged),
 "signed" (no key and no marker, but a signed record is in the history) and "too-large" (no key, and a file over the scan cap cannot be checked). All three
-name the same command, are at most 80 characters (the daemon cuts there), and reach the pump, the pull reader, oss_inbox (list and by id) and the daemon.
+name the same command, are short (80 characters or less with a name up to 12; the log cut is KEYLOG_TEXT_MAX, see test_keylog_cut), and reach the pump, the pull reader, oss_inbox (list and by id) and the daemon.
 Fakes only: temp dirs, synthetic keys, sparse files."""
 import json, sys, unittest  # noqa: E401
 from pathlib import Path

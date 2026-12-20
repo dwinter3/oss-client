@@ -111,10 +111,12 @@ def classify_key(path):
         return "corrupt", None
 
 
-LOST_TEXT = "inbox key removed; run `oss recover-key --agent NAME --yes`"   # short on purpose: the key-unusable lines cut at 80 characters
+KEYLOG_TEXT_MAX = 160      # the most a key-error text is cut to in a log field: room for the longest refusal text (a 48-character agent name: 103-111 characters),
+                           # and still a bound, so a hostile exception text cannot flood the log. The user-facing text is never cut.
+LOST_TEXT = "inbox key removed; run `oss recover-key --agent NAME --yes`"   # short, so it stays readable in a log line
 
 
-SIGNED_TEXT = "signed history but no key; run `oss recover-key --agent NAME --yes`"             # all three <= 80 characters with a name up to ~12 long
+SIGNED_TEXT = "signed history but no key; run `oss recover-key --agent NAME --yes`"             # about 67 characters with a short name; log fields keep up to KEYLOG_TEXT_MAX
 TOOLARGE_TEXT = "inbox too large to verify; run `oss recover-key --agent NAME --yes`"
 REFUSAL_TEXTS = {"lost": LOST_TEXT, "signed": SIGNED_TEXT, "too-large": TOOLARGE_TEXT}
 

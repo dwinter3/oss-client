@@ -1689,7 +1689,7 @@ class ClaudeChannel:
             try:
                 k = read_inbox_key(inbox_key_path(self.inbox))
             except InboxKeyError as e:
-                log("inbox-key-unusable", error=str(e)[:80])
+                log("inbox-key-unusable", error=str(e)[:_sig.KEYLOG_TEXT_MAX])
                 return
             role = "pull" if Path(path) == self.pull_inbox else "inbox"
             key_path = inbox_key_path(self.inbox)
@@ -1743,7 +1743,7 @@ class ClaudeChannel:
         if last.get("text") == text and now - last["at"] < KEYLOG_EVERY_S:
             last["held"] += 1
             return
-        fields = {"error": text[:80]}
+        fields = {"error": text[:_sig.KEYLOG_TEXT_MAX]}
         if last.get("text") == text and last["held"]:
             fields["suppressed"] = last["held"]
         self._keylog = {"text": text, "at": now, "held": 0}

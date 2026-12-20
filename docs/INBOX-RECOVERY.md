@@ -69,7 +69,7 @@ It makes a key that trusts **no** existing line and leaves both inbox files as t
 
 **The hard cap.** A keyless, markerless inbox or pull inbox **larger than 256 MiB** (`MAC_SCAN_HARD_CAP`) is not scanned: it cannot be checked, so it is treated as **ambiguous** and refused exactly like a signed history (same "inbox key removed; run `oss recover-key --agent NAME --yes`" text), with one log line `inbox-key-scan-refused` (`reason` `too-large`, the file name, its size and the cap) per file state. A legacy inbox that large without a key is therefore refused until `oss recover-key`: **copy the messages you need out first; `oss recover-key` trusts no old line** (every old line is rejected afterwards).
 
-**Three refusal texts (OC-INBOX-EVIDENCE-TEXT-01).** Every reader (the channel pump, the pull reader, `oss_inbox` list and by id and its tool answer), the daemon's delivery check (`inbox-key-unusable`) and `oss join` name the reason, and all three name the same command. Each is at most 80 characters (the daemon cuts there); NAME is the agent.
+**Three refusal texts (OC-INBOX-EVIDENCE-TEXT-01).** Every reader (the channel pump, the pull reader, `oss_inbox` list and by id and its tool answer), the daemon's delivery check (`inbox-key-unusable`) and `oss join` name the reason, and all three name the same command. Each is about 67 characters with a short name and at most 111 with the longest agent name (48 characters); log fields keep up to `KEYLOG_TEXT_MAX` = 160 characters, so the command is never cut in a log line (the 80-character cut they had before is gone). NAME is the agent.
 
 | Case | Text |
 |---|---|
