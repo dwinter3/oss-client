@@ -1,0 +1,40 @@
+# REL-PIPE-01: oss-client release, run by CodeBuild on a v* tag (webhook filter HEAD_REF ^refs/tags/v.*). Not a GitHub Actions job.
+# Builds the wheel, writes SHA256SUMS, signs it with cosign through a KMS key (by alias or ARN, from the project's COSIGN_KMS_KEY env var),
+# checks the signature with the public key in the repo, and runs `gh release create`. The tests gate the release first.
+# No key material is in this file. GH_TOKEN comes from Secrets Manager by name. The project must set (see the PR that added this file):
+#   COSIGN_KMS_KEY   awskms:///alias/<name> or awskms:///<arn>
+#   COSIGN_VERSION and COSIGN_SHA256   the cosign linux binary to install, checked before it is used
+#   GH_VERSION and GH_SHA256           the gh linux tarball, only if the image has no gh
+version: 0.2
+env:
+  variables:
+    UV_CACHE_DIR: /root/.cache/uv
+    UV_PYTHON_INSTALL_DIR: /root/.cache/uv/python
+  secrets-manager:
+    GH_TOKEN: oss-client-release:gh_token
+phases:
+  install:
+    runtime-versions:
+      python: 3.13
+    commands:
+      - case "${CODEBUILD_WEBHOOK_TRIGGER:-}" in tag/v*) ;; *) echo "release: not a v* tag build (${CODEBUILD_WEBHOOK_TRIGGER:-none})"; exit 1 ;; esac
+      - pip install uv
+      - uv python install 3.11 3.12 3.13 3.14
+      - test -n "${COSIGN_VERSION:-}" && test -n "${COSIGN_SHA256:-}" && test -n "${COSIGN_KMS_KEY:-}"
+      - curl -fsSL --proto '=https' -o /tmp/cosign "https://github.com/sigstore/cosign/releases/download/${COSIGN_VERSION}/cosign-linux-amd64"
+      - echo "${COSIGN_SHA256}  /tmp/cosign" | sha256sum -c -
+      - install -m 0755 /tmp/cosign /usr/local/bin/cosign
+      - rm -f /tmp/cosign
+      - |
+        if ! command -v gh >/dev/null 2>&1; then
+          test -n "${GH_VERSION:-}" && test -n "${GH_SHA256:-}"
+          curl -fsSL --proto '=https' -o /tmp/gh.tgz "https://github.com/cli/cli/releases/download/v${GH_VERSION}/gh_${GH_VERSION}_linux_amd64.tar.gz"
+          echo "${GH_SHA256}  /tmp/gh.tgz" | sha256sum -c -
+          mkdir -p /tmp/gh && tar -xzf /tmp/gh.tgz -C /tmp/gh --strip-components=1
+          install -m 0755 /tmp/gh/bin/gh /usr/local/bin/gh
+          rm -rf /tmp/gh /tmp/gh.tgz
+        fi
+  build:
+    commands:
+      - sh tools/ci-matrix.sh
+      - sh tools/release.sh

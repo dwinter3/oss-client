@@ -11,6 +11,7 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import unittest
 from unittest import mock
 
@@ -53,7 +54,11 @@ def _install_step_fails():
 
 
 @contextlib.contextmanager
-def _release(download=0, wheel=False, sums=False, matching=True, attestation=0, gh_after_download=True):
+def _release(download=0, wheel=False, sums=False, matching=True, attestation=0, sig=True, cosign=True):
+    # REL-PIPE-01: `attestation` is now the fake cosign's exit status; `sig` writes SHA256SUMS.sig beside the sums; the client's release key is a stub file
+    keyfile = Path(tempfile.mkdtemp()) / "release_key.pub"
+    keyfile.write_text("-----BEGIN PUBLIC KEY-----\nstub\n-----END PUBLIC KEY-----\n", encoding="utf-8")
+
     def run(argv, **_kwargs):
         if argv[1:3] == ["release", "download"]:
             if not download:
@@ -64,10 +69,12 @@ def _release(download=0, wheel=False, sums=False, matching=True, attestation=0, 
                 if sums:
                     digest = hashlib.sha256(b"fake wheel").hexdigest() if matching else "0" * 64
                     (dest / "SHA256SUMS").write_text(f"{digest}  {name}\n", encoding="utf-8")
+                    if sig:
+                        (dest / "SHA256SUMS.sig").write_text("c2ln\n", encoding="utf-8")
             return subprocess.CompletedProcess(argv, download, stdout="", stderr="network down")
         return subprocess.CompletedProcess(argv, attestation, stdout="", stderr="attestation mismatch")
-    gh_paths = ["/fake/gh", "/fake/gh" if gh_after_download else None]
-    with mock.patch("oss.installer.shutil.which", side_effect=gh_paths), \
+    with mock.patch("oss.installer.shutil.which", side_effect=lambda n: None if (n == "cosign" and not cosign) else f"/fake/{n}"), \
+         mock.patch("oss.installer.RELEASE_KEY", keyfile), \
          mock.patch("oss.installer.subprocess.run", side_effect=run):
         yield
 
@@ -233,10 +240,9 @@ class ExitCodeTable(Env):
             ("network failed", 1, ("update",), "release download failed", lambda: _release(download=1)),
             ("no single wheel", 1, ("update",), "no single wheel", _release),
             ("missing checksums", 1, ("update",), "no SHA256SUMS", lambda: _release(wheel=True)),
+            ("missing signature", 1, ("update",), "no SHA256SUMS.sig", lambda: _release(wheel=True, sums=True, sig=False)),
+            ("bad signature", 1, ("update",), "signature does not verify", lambda: _release(wheel=True, sums=True, attestation=1)),
             ("checksum mismatch", 1, ("update",), "sha256 mismatch", lambda: _release(wheel=True, sums=True, matching=False)),
-            ("attested verification failed", 1, ("update",),
-             "attestation verification failed for dwinter3/oss-client; not installing",
-             lambda: _release(wheel=True, sums=True, attestation=1)),
             ("install smoke failed", 1, ("self-install", "--wheel", str(wheel)), "smoke test failed", lambda: _smoke(False)),
             ("update smoke failed", 1, ("update", "--from", str(wheel)), "rolled back", lambda: _smoke(False)),
             ("nothing to roll back", 1, ("update", "--rollback"), "nothing to roll back", contextlib.nullcontext),
@@ -249,59 +255,40 @@ class ExitCodeTable(Env):
             self.assertIn(needle, out + err)
 
 
-class AttestationGateTests(Env):
-    def _update(self, repo="dwinter3/oss-client", attestation=0, matching=True, gh_after_download=True):
-        with _release(wheel=True, sums=True, matching=matching, attestation=attestation,
-                      gh_after_download=gh_after_download), \
+class ReleaseSignatureGateTests(Env):
+    """INSTALL-ATTEST-01's install-nothing invariants (#59), carried over to REL-PIPE-01's required cosign check: no fallback to a weaker check."""
+    def _update(self, repo="dwinter3/oss-client", attestation=0, matching=True, sig=True, cosign=True):
+        with _release(wheel=True, sums=True, matching=matching, attestation=attestation, sig=sig, cosign=cosign), \
              mock.patch("oss.installer.install_wheel") as install, \
              mock.patch("oss.installer.switch", return_value=0) as switch:
             rc, out, err = self.run_cli("update", "--repo", repo)
         return rc, out, err, install, switch
 
-    def test_attested_repo_passes_and_installs(self):
+    def test_a_verified_release_installs(self):
         rc, out, _err, install, switch = self._update()
         self.assertEqual(rc, 0, out)
-        self.assertIn("attestation: verified", out)
+        self.assertIn("signature: verified (cosign); sha256: matches", out)
         install.assert_called_once()
         switch.assert_called_once_with("1.2.3")
 
-    def test_attested_repo_failure_installs_nothing_and_preserves_shim(self):
-        shim = self.ossh / "bin" / "oss-shim"
-        before = shim.read_bytes()
-        seeded = sorted(p.name for p in (self.ossh / "versions").glob("*"))
-        rc, _out, err, install, switch = self._update(attestation=1)
-        self.assertEqual(rc, 1, err)
-        self.assertIn("attestation verification failed for dwinter3/oss-client; not installing", err)
-        install.assert_not_called()
-        switch.assert_not_called()
-        self.assertEqual(shim.read_bytes(), before)
-        self.assertEqual(sorted(p.name for p in (self.ossh / "versions").glob("*")), seeded)   # nothing new under versions/
-
-    def test_unattested_repo_warns_and_continues(self):
-        rc, _out, err, install, switch = self._update(repo="example/no-attest", attestation=1)
-        self.assertEqual(rc, 0, err)
-        self.assertIn("attestation: not verifiable for example/no-attest (sha256 verified); continuing without provenance", err)
-        install.assert_called_once()
-        switch.assert_called_once_with("1.2.3")
-
-    def test_missing_gh_at_provenance_step_warns_and_continues(self):
-        rc, _out, err, install, switch = self._update(gh_after_download=False)
-        self.assertEqual(rc, 0, err)
-        self.assertIn("gh not found; skipping attestation check (sha256 verified). Install gh to verify provenance", err)
-        install.assert_called_once()
-        switch.assert_called_once_with("1.2.3")
-
-    def test_checksum_mismatch_fails_in_every_attestation_mode(self):
-        for repo, gh_after_download in (("dwinter3/oss-client", True), ("example/no-attest", True),
-                                        ("dwinter3/oss-client", False)):
-            with self.subTest(repo=repo, gh_after_download=gh_after_download):
-                rc, _out, err, install, switch = self._update(repo=repo, matching=False,
-                                                              gh_after_download=gh_after_download)
-                self.assertEqual(rc, 1, err)
-                self.assertIn("sha256 mismatch", err)
-                install.assert_not_called()
-                switch.assert_not_called()
-
+    def test_every_failed_check_installs_nothing_and_preserves_the_shim(self):
+        for label, kw, needle in (("bad signature", {"attestation": 1}, "signature does not verify"),
+                                  ("missing signature", {"sig": False}, "no SHA256SUMS.sig"),
+                                  ("no cosign", {"cosign": False}, "cosign is required"),
+                                  ("checksum mismatch", {"matching": False}, "sha256 mismatch")):
+            for repo in ("dwinter3/oss-client", "example/other"):   # no repository gets a weaker path
+                with self.subTest(label=label, repo=repo):
+                    shim = self.ossh / "bin" / "oss-shim"
+                    before = shim.read_bytes()
+                    seeded = sorted(p.name for p in (self.ossh / "versions").glob("*"))
+                    rc, _out, err, install, switch = self._update(repo=repo, **kw)
+                    self.assertEqual(rc, 1, err)
+                    self.assertIn(needle, err)
+                    install.assert_not_called()
+                    switch.assert_not_called()
+                    self.assertEqual(shim.read_bytes(), before)
+                    self.assertEqual(sorted(p.name for p in (self.ossh / "versions").glob("*")), seeded)
+                    self.assertNotIn("attestation", err)   # no fallback to the old gh attestation path
 
 if __name__ == "__main__":
     unittest.main()
