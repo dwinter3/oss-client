@@ -37,19 +37,19 @@ Makes a new key that trusts **no** existing line (`legacy` is `{}`). The inbox a
 
 ## Missing key and marker
 
-The case the sections above do not cover: the key file is gone **and** neither marker is there (`<inbox>.keyed` beside the key, or the one under `~/.oss/inbox-keyed/`). The key is then simply *absent*, not *lost*, and nothing at read time looks for a signed line.
+The case the sections above do not cover: the key file is gone **and** neither marker is there (`<inbox>.keyed` beside the key, or the one under `~/.oss/inbox-keyed/`). The key is then simply *absent*, not *lost*. What the readers do depends on whether the history carries a signed line (a top-level `mac`): the table below.
 
-**What happens today** (pinned by `tests/test_inbox_nomarker_readpath.py` and `tests/test_daemon_signed_check.py`; the table is for the three readers, the daemon's row follows it):
+**What happens** (pinned by `tests/test_inbox_nomarker_readpath.py` and `tests/test_daemon_signed_check.py`; the table is for the three readers, the daemon's row follows it):
 
 | Inbox history, key and both markers gone | `AB_INBOX_SIGNED` unset | `AB_INBOX_SIGNED=1` (a joined agent's readers) |
 |---|---|---|
 | (a) only unsigned lines | every reader delivers them | the pump, the pull reader and `oss_inbox` by id read nothing and say the key is missing ("inbox key is missing; re-run `oss join`") |
-| (b) lines that carry a `mac` (a signed history) | **every reader delivers them**, key or no key (a finding) | as (a): the three readers stop |
-| (c) both | **every reader delivers all of it** (a finding) | as (a): the three readers stop |
+| (b) lines that carry a `mac` (a signed history) | **every reader refuses it like a lost key** (SEC-INBOX-READPATH-NOMARKER-02; nothing delivered, `oss recover-key` named) | as (a): the three readers stop |
+| (c) both | **every reader refuses all of it** (one `mac` is enough) | as (a): the three readers stop |
 
 The table is the channel pump, the pull reader (`oss_inbox` list) and `oss_inbox` by id. The daemon's delivery check has its own rule (next list). Two more facts from the same tests:
 
-- With signing unset, a forged line appended after the key and markers were deleted is delivered like any other. The signed-record scan that tells a lost key from a first key runs only when a key would be **created** (join, recover), never on the read path.
+- With signing unset, a forged line appended after the key and markers were deleted is no longer delivered when the history carries a signed record (rows b and c); in an unsigned-only history (row a) it is still delivered like any other line, because nothing says a key ever existed. The signed-record scan runs when a key would be **created** (join, recover) and, since SEC-INBOX-READPATH-NOMARKER-02, on the read path whenever the key is absent.
 - **The daemon's delivery check now fails closed (SEC-DAEMON-SIGNED-CHECK-01).** Its `has`/`where`/`pulled` used to count any id-bearing line as delivered when there was no key at all, so a forged line carrying a real message id made the daemon skip injecting the real message. Now, with no key file and no marker: a **signed agent** (`ClaudeChannel(signed=True)`, from the spec's `inbox_signed`, the same setting the shim exports to the readers as `AB_INBOX_SIGNED`; the daemon does not read the environment variable itself) counts **nothing** as delivered, and so does an agent not marked signed whose inbox or pull inbox **carries a line with a `mac`** (a key existed). Either way it logs `inbox-key-unusable` (at most once per 60 s per text, then with `suppressed`; the lost-key case, with a marker, also logs `inbox-key-recreate-refused`). The daemon then does **not** skip the message: `inject` refuses to write (the missing-key or lost-key error), nothing is appended, and the daemon's existing inject-failed path holds the message and retries it (bounded by its attempt limit). A legacy unsigned inbox with no signed record is unchanged: its lines still count, with no log line.
 - Nothing is written by a reader in any of these cases: no key, no marker, no change to either inbox file, and no `inbox-key-recreate-refused` line (that event needs a marker or a mac seen when a key is made).
 
@@ -63,7 +63,11 @@ oss recover-key --agent NAME --yes
 
 It makes a key that trusts **no** existing line and leaves both inbox files as they are (tested for a keyless, markerless, mixed history: the old lines are rejected afterwards, a new message is delivered). To keep a message you still need, **copy it out first**: read the line you want from `~/.oss/agents/NAME/inbox.jsonl` (or `inbox.pull.jsonl`) and save it somewhere else, because after recovery every old line is rejected, including your own and including ones the old key signed. Do not edit the inbox files in place; recovery needs them untouched.
 
-**Phase 2 (planned, not done; the daemon part above is the only piece landed):** making the readers (pump, pull reader, `oss_inbox` by id) fail closed for a signed or ambiguous history, with no key and no marker, is **pending a QA legacy-compatibility review**. Until it lands, the table above is the behaviour; a phase 2 change will edit the pinned tests on purpose.
+**Phase 2 (done: SEC-INBOX-READPATH-NOMARKER-02).** With no key and no marker and signing **not** required, the channel pump, the pull reader (`oss_inbox` list and the hook) and `oss_inbox` by id now apply the daemon's evidence test: a **top-level `mac` key** on a line of the inbox or the pull inbox means a key existed. They then refuse exactly like a lost key: nothing is delivered, the error is "inbox key removed; run `oss recover-key --agent NAME --yes`", and one rate-limited `inbox-key-recreate-refused` line names that command. An inbox with only unsigned lines is unchanged (still delivered). With `AB_INBOX_SIGNED=1` nothing changed: a missing key stops every reader, whatever the history.
+
+**The evidence scan** (`_carries_mac` in `oss/inbox_keyfile.py`) runs only when the key is absent. It reads the **first 16 MiB and the last 16 MiB** of each file (a file up to 32 MiB whole), so signed lines appended after a long legacy prefix are found; it parses only lines that contain the bytes `mac`, skips a line over 262,144 bytes (the record cap) unparsed, and requires `mac` as a key of the line's top-level JSON object, so a message whose text mentions "mac" is not evidence. The answer is cached per (path, inode, size, mtime), so a poll loop or the daemon does not rescan an unchanged file. **Limit:** in a file over 32 MiB a signed line that lies in the middle, with more than 16 MiB of unsigned lines after it and none before it, is not seen; recover as above if you suspect it.
+
+**Recovery** is unchanged and local: `oss recover-key --agent NAME --yes` (copy out any line you need first: every old line is rejected afterwards).
 
 ## Events
 
