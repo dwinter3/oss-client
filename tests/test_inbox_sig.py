@@ -1,4 +1,4 @@
-"""REF-SIG-01: one signer. The fixture macs are the bytes oss-client already produced for agent-bridge #339.
+"""REF-SIG-01: one signer. The fixture macs are the bytes oss-client already produced for the hosted service.
 
 Nothing here is a secret: the key is bytes 0..31. The hex is written out, not taken from a fresh call and compared
 to itself. tests/test_inbox_hmac.py stays as it was; this file only adds the pin and the re-export checks.

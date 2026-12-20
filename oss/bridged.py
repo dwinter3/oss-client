@@ -1503,7 +1503,7 @@ def _cursor_of(path):
         return 0, 0
 
 
-# The signer lives in inbox_sig.py. These names stay here: tests and agent-bridge call bridged.inbox_mac and the rest.
+# The signer lives in inbox_sig.py. These names stay here: tests and the hosted service call bridged.inbox_mac and the rest.
 # A package import (`from oss import bridged`) and a path import (`import bridged` with oss/ on sys.path) both bind them.
 try:
     from . import inbox_sig as _sig
