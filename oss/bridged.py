@@ -1130,6 +1130,13 @@ class Ledger:
                 SELECT {REPLY_SEQ_BASE} + n, in_reply_to, to_bot, message, digest, state, cloud_seq, created
                 FROM {self._migrate_from}""")
 
+    def held_key(self):
+        """{agent_id: {reason: count}} for messages waiting on an inbox key."""
+        out = {}
+        for aid, state, n in self.db.execute("SELECT agent_id, state, COUNT(*) FROM deliveries WHERE state LIKE 'held-key:%' GROUP BY agent_id, state"):
+            out.setdefault(aid, {})[state.split(":", 1)[1]] = n
+        return out
+
     def get(self, msg_id):
         r = self.db.execute("SELECT state, attempts FROM deliveries WHERE id=?", (msg_id,)).fetchone()
         return {"state": r[0], "attempts": r[1]} if r else None
@@ -1726,6 +1733,22 @@ class ClaudeChannel:
                         continue
                 yield str(rec["id"]), off
 
+    def key_hold_reason(self):
+        """SEC-DAEMON-HOLD-RECOVER-01: why delivery to this agent must wait for `oss recover-key`, as a fixed token (never message text), or None when the key is
+        usable (or this is a legacy unsigned inbox, which keeps today's path). No side effect: nothing is created or logged. lost: the key was removed (a marker
+        survives). missing: a signed agent with no key. signed / too-large: no key, and the inbox carries a signed record / is too big to check. unusable: a
+        signed agent's key file that does not read (loose mode, unreadable, corrupt)."""
+        kind, _ = _sig.classify_key(inbox_key_path(self.inbox))
+        if kind == "ok":
+            return None
+        if kind == "lost":
+            return "lost"
+        if kind == "absent":
+            if self.signed:
+                return "missing"
+            return _sig.keyless_reason(self.inbox, self.pull_inbox)    # "signed", "too-large", or None (a legacy unsigned inbox)
+        return "unusable" if self.signed else None
+
     def _keyless_refusal(self):
         """Why a missing key (no file, no marker) must fail closed, or None for a legacy unsigned inbox. The same two tests as the readers and
         `oss join`: the agent signs (the spec's inbox_signed, which is also what the shim exports as AB_INBOX_SIGNED), or an inbox file carries a "mac"."""
@@ -1910,6 +1933,18 @@ def _build_adapter(spec):
 
 
 # ---------------------------------------------------------------- the daemon
+
+HELD_KEY = "held-key"      # ledger state "held-key:<reason>": signed delivery waiting for a usable inbox key (SEC-DAEMON-HOLD-RECOVER-01)
+
+
+def _key_exc_reason(e, adapter):
+    """The hold reason for an inject exception that IS an unusable-key refusal (by type, never by text), else None."""
+    if isinstance(e, _sig.InboxKeyLost):
+        return getattr(e, "reason", None) or "lost"
+    if isinstance(e, InboxKeyError) and getattr(adapter, "signed", False):
+        return "unusable"
+    return None
+
 
 TERMINAL = {"rejected", "expired", "dead", "replied", "seen"}
 
@@ -2565,9 +2600,14 @@ class Daemon:
             return hold(HOLD_S, "held-no-adapter")
         if row and row["state"] == "injected":
             return self._settle(q, msg_id, agent, adapter, blocked)
-        if row and row["attempts"] > 0:
+        key_hold = None
+        try:
+            key_hold = adapter.key_hold_reason() if hasattr(adapter, "key_hold_reason") else None
+        except Exception:  # noqa: BLE001
+            key_hold = None
+        if row and row["attempts"] > 0 and not key_hold:
             # An earlier attempt (crashed, timed out, failed, or later held) may still have handed the
-            # message over. Ask the harness before trying again.
+            # message over. Ask the harness before trying again. (Not while the key is unusable: the answer would be a guess.)
             try:
                 present = adapter.has(msg_id)
             except Exception as e:  # noqa: BLE001
@@ -2594,6 +2634,10 @@ class Daemon:
         if not adapter.available():
             self.held.setdefault(agent, {})[msg_id] = q["handle"]   # the newest handle replaces an older one
             return hold(HOLD_S, "held", "held")
+        if key_hold:
+            return self._hold_key(q, msg_id, agent, adapter, row, key_hold, hold)
+        if row and str(row["state"]).startswith(HELD_KEY):
+            log("inbox-key-resume", id=msg_id)               # the key is usable again: one delivery, attempts continue from where they were
         attempts = (row["attempts"] if row else 0) + 1
         if attempts > MAX_ATTEMPTS:
             if not self.api.receipt(msg_id, "dead", last_error="injection failed"):
@@ -2611,6 +2655,10 @@ class Daemon:
                                     sender_hint=self._sender_hint(m), me=self.names.get(agent),
                                     context=ctx_text), msg_id, **({"sender": str(m.get("from") or "")} if isinstance(adapter, ClaudeChannel) else {}))
         except Exception as e:  # noqa: BLE001
+            reason = _key_exc_reason(e, adapter)
+            if reason:      # the key went bad between the check and the write: the same hold, and this attempt does not count
+                self.ledger.set(msg_id, HELD_KEY + ":" + reason, attempts=attempts - 1)
+                return self._hold_key(q, msg_id, agent, adapter, {"state": "injecting", "attempts": attempts - 1}, reason, hold)
             log("inject-failed", id=msg_id, attempt=attempts, error=type(e).__name__)
             self.ledger.set(msg_id, "failed", attempts=attempts)
             return hold(RETRY_S, "inject-failed")
@@ -2619,6 +2667,15 @@ class Daemon:
             return self._park_pull(q, msg_id, agent)
         self.ledger.set(msg_id, "injected")
         return self._settle(q, msg_id, agent, adapter, blocked)
+
+    def _hold_key(self, q, msg_id, agent, adapter, row, reason, hold):
+        """Hold a message whose agent has no usable inbox key: not failed, not dead, attempts untouched. The ledger state names the reason, one log line when
+        the hold starts (or the reason changes), the ORIGINAL expires_at still ends it (handle() checks it before this), and HOLD_S is the re-check."""
+        state = HELD_KEY + ":" + reason
+        if not row or row["state"] != state:
+            log("inbox-key-hold", id=msg_id, reason=reason)
+        self.ledger.set(msg_id, state, agent, getattr(adapter, "name", None))
+        return hold(HOLD_S, "held-key")
 
     def _park_pull(self, q, msg_id, agent):
         """The session cannot take channel events, so the record waits in its pull inbox. It is durable there and in
@@ -2779,12 +2836,28 @@ def admin_op(daemon, req):
             ids = dict(daemon.names)
             return {"ok": True, "proto": PROTO, "pkg": PKG_VERSION, "peer": bool(daemon.peer_enabled),
                     "agents": sorted(ids.values()),
-                    "up": sorted(n for a, n in ids.items() if _up(daemon.adapters.get(a)))}
+                    "up": sorted(n for a, n in ids.items() if _up(daemon.adapters.get(a))),
+                    "held_key": _held_key_view(daemon, ids)}
         return {"ok": True, **daemon.reload()}
     except (ValueError, KeyError, TypeError, RuntimeError) as e:
         return {"ok": False, "error": str(e)}
     except Exception as e:  # noqa: BLE001
         return {"ok": False, "error": type(e).__name__}
+
+
+def _held_key_view(daemon, ids):
+    """{agent name: {"count": n, "reason": r}} for agents with messages held for a missing inbox key (no paths, no text)."""
+    try:
+        with daemon.lock:
+            raw = daemon.replies.held_key()      # the shared (thread-safe) connection: this runs on the socket thread
+    except Exception:  # noqa: BLE001
+        return {}
+    out = {}
+    for aid, reasons in raw.items():
+        name = ids.get(aid)
+        if name:
+            out[name] = {"count": sum(reasons.values()), "reason": sorted(reasons)[0]}
+    return out
 
 
 def _up(adapter):
