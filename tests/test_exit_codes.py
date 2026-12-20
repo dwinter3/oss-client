@@ -268,13 +268,14 @@ class AttestationGateTests(Env):
     def test_attested_repo_failure_installs_nothing_and_preserves_shim(self):
         shim = self.ossh / "bin" / "oss-shim"
         before = shim.read_bytes()
+        seeded = sorted(p.name for p in (self.ossh / "versions").glob("*"))
         rc, _out, err, install, switch = self._update(attestation=1)
         self.assertEqual(rc, 1, err)
         self.assertIn("attestation verification failed for dwinter3/oss-client; not installing", err)
         install.assert_not_called()
         switch.assert_not_called()
         self.assertEqual(shim.read_bytes(), before)
-        self.assertFalse((self.ossh / "versions").exists())
+        self.assertEqual(sorted(p.name for p in (self.ossh / "versions").glob("*")), seeded)   # nothing new under versions/
 
     def test_unattested_repo_warns_and_continues(self):
         rc, _out, err, install, switch = self._update(repo="example/no-attest", attestation=1)
