@@ -134,7 +134,7 @@ A new inbox key is published with a hard link (so no reader ever sees a half-wri
 
 > `this filesystem does not support hard links (or a protected directory refused one), which inbox key creation needs (EPERM in ~/.oss/agents/NAME); put OSS_HOME on a local filesystem`
 
-- **`oss join` (exit 1)** prints that text as `oss join: <text>. Nothing was kept; fix this and run `oss join` again.`, once, inside the rollback line (`oss: join failed: oss join: <text>. Nothing was kept; ...; rolling back`). The join is rolled back completely: the binding, the agent directory, `agent.json` and the token are gone, so the same `oss join` works on a filesystem that supports links.
+- **`oss join` (exit 1)** prints that text once, as the whole failure line: `oss join: <text>. Nothing was kept; fix this and run `oss join` again.` (one `oss join:` prefix; no `rolling back` tail, but the rollback still runs). Other join failures inside the rollback step print `oss join: <cause>; rolling back`, also once. The join is rolled back completely: the binding, the agent directory, `agent.json` and the token are gone, so the same `oss join` works on a filesystem that supports links.
 - **`oss recover-key` (exit 1)** prints `oss recover-key: <text>`. The inbox files are untouched and no key is made; run it again once links work.
 
 The event is `inbox-key-create-failed` (ERROR, `E_INBOX_KEY_CREATE_FAILED`, fields `reason` = `link-unsupported` and `errno`); see [INBOX-SIGNING.md](INBOX-SIGNING.md).
