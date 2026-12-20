@@ -116,6 +116,14 @@ class Recreate(Base):
         self.assertTrue(unusable and all("oss recover-key --agent a --yes" in e for e in unusable), unusable)   # even cut at 80 characters
         self.assertLessEqual(len(sig.lost_text(self.keyp)), 80)
 
+    def test_the_daemons_delivery_check_alone_also_logs_the_refusal(self):
+        self.lose_key()
+        self.assertFalse(b.ClaudeChannel(self.inbox, agent="agent-a").has("m0000001"))
+        self.assertEqual(len(self.events("inbox-key-recreate-refused")), 1)
+        with self.assertRaises(sig.InboxKeyLost):
+            b.ClaudeChannel(self.inbox, agent="agent-a", signed=True).inject("x", "m0000009", "lead")     # a joined agent's write path
+        self.assertEqual(len(self.events("inbox-key-recreate-refused")), 1)
+
     def test_the_same_with_only_signed_lines_present(self):
         self.lose_key()
         before = sha(self.inbox, self.pull)
