@@ -25,9 +25,10 @@ def err(msg):
 class CliExit(SystemExit):
     """Exit with an integer status. str() is the message, so callers that print the exception still see it."""
 
-    def __init__(self, code, message):
+    def __init__(self, code, message, advice=None):
         super().__init__(code)
         self.message = message
+        self.advice = advice
 
     def __str__(self):
         return self.message
@@ -197,6 +198,19 @@ def _join_preview(a, mod, ctx, scope, cfg_path, sock, dropin, token_file, notes,
 PREVIEW_SESSION = "<your-session-id>"
 
 
+def _join_failure_line(e):
+    """The one line `oss join` prints when it fails inside its rollback block: one `oss join:` prefix, the cause once, then what happens. An exception
+    that already carries an `oss:` or `oss join:` prefix (a CliExit or SystemExit raised by a helper) is not prefixed twice; a CliExit with `advice`
+    ends with that advice instead of "rolling back" (the rollback still runs, silently, right after)."""
+    cause = str(e)
+    for prefix in ("oss join: ", "oss: "):
+        if cause.startswith(prefix):
+            cause = cause[len(prefix):]
+            break
+    advice = getattr(e, "advice", None)
+    return f"oss join: {cause}. {advice}" if advice else f"oss join: {cause}; rolling back"
+
+
 def cmd_join(a):
     name = a.agent
     reject_placeholder_name(name)
@@ -309,9 +323,9 @@ def cmd_join(a):
             try:
                 bridged.ensure_inbox_key(ctx.inbox)   # SEC-INBOX-HMAC: owner-only key beside the inbox; the daemon signs, readers verify
             except bridged.InboxKeyError as e:       # a lost key (no preflight caught it) or a filesystem without hard links
-                # Not die(): the rollback below prints the exception ("oss: join failed: <this text>; rolling back"), so printing it here too said it twice.
-                # The rollback unbinds and removes what this run made, so nothing is kept.
-                raise CliExit(1, f"oss join: {e}. Nothing was kept; fix this and run `oss join` again.") from None
+                # Not die(): the rollback below prints the cause itself, so printing it here too said it twice. The rollback unbinds and removes what
+                # this run made, so nothing is kept.
+                raise CliExit(1, f"{e}", advice="Nothing was kept; fix this and run `oss join` again.") from None
             say("  inbox key: set (records are signed)")
         bridged.ensure_pin(cfg_path, name, adir / "pin")   # SEC-AGENT-PIN: hash in the daemon's ledger, pin in this agent's own config
         say("  identity pin: set (only this agent's harness config carries it)")
@@ -324,7 +338,7 @@ def cmd_join(a):
         files.atomic_write(adir / "written.json", json.dumps(manifest, indent=2) + "\n", 0o600)
         say(f"  {a.harness} config written ({len(manifest)} edit(s)); `oss leave --agent {name}` removes exactly these")
     except BaseException as e:   # undo only what THIS run did; an agent that already worked keeps working
-        err(f"oss: join failed: {e}; rolling back")
+        err(_join_failure_line(e))
         key = lambda e_: (e_["type"], e_["file"], json.dumps(e_.get("keypath")), e_.get("block"))  # noqa: E731
         old = {key(e_) for e_ in prior_manifest}
         for e_ in reversed([e_ for e_ in manifest if key(e_) not in old]):
