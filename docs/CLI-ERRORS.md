@@ -113,6 +113,21 @@ oss: no capture data found in empty; did you mean the --out directory written by
 
 If the directory has capture data but 0 records can be used (unreadable objects, or records from the same harness, which are skipped unless `--include-own`), `hydrate` prints a warning with the same layout on stderr and exits 0.
 
+## A deleted inbox key: `oss recover-key`
+
+When a joined agent's inbox key is deleted and the inbox has bytes in it, nothing is delivered from them and no key is made on its own. `oss join` stops before it writes anything (exit 1):
+
+> `oss join: inbox key removed; run `oss recover-key --agent NAME --yes`. The inbox was left untouched and nothing was changed.`
+
+(NAME is the agent.) The way back is `oss recover-key --agent NAME --yes`: it makes a new key that trusts no line already in the inbox and leaves the inbox files as they are. It is local only, with no prompt: without `--yes` it is exit 2 and does nothing.
+
+```
+$ oss recover-key --agent sunny
+oss recover-key: this makes a new inbox key that trusts NO line already in the inbox (they stay on disk and are rejected). Add --yes to confirm; there is no prompt.
+```
+
+A missing `--agent` is exit 2 as well. When the key is usable, or cannot be replaced, it is exit 1: "oss recover-key: inbox key is present and usable: nothing to recover", "oss recover-key: inbox key cannot be replaced: <exception type>", "oss recover-key: inbox key could not be created". The log events and codes (`W_INBOX_KEY_RECREATE_REFUSED`, `E_INBOX_KEY_UNUSABLE`, `inbox-record-rejected` with `reason` `size`) are in [INBOX-SIGNING.md](INBOX-SIGNING.md); the procedure is in [INBOX-RECOVERY.md](INBOX-RECOVERY.md).
+
 ## How paths are shown
 
 An error message shows a path **as you typed it**, or home-relative (`~/...`, `~/.oss/...`, or `$OSS_HOME/...` when you set a custom OSS home). It never shows the resolved absolute path, a temporary directory root or a `/private/...` prefix. For example, a bad `--daemon-config` is echoed as typed:
