@@ -120,12 +120,8 @@ class RealKeychain(unittest.TestCase):
         self.assertTrue(any(c[:2] == ["security", "-i"] for c in seen))
         k.wipe()
 
-    # Measured on macOS: `security find-generic-password -w` on a LOCKED keychain does not fail, it waits for an unlock prompt and never exits.
-    # localkey._security turns that timeout (subprocess.TimeoutExpired) into return code 127, which _from_keychain reads as "no `security` binary"
-    # = ABSENT, so get_or_create() would mint a second key (in the file) while the real one sits in the locked keychain. The module's own docstring says
-    # a timeout is an error, never absent. This test states the intended behaviour; it is an expected failure until localkey maps a timeout to an
-    # error (a one-line change in oss/sync/localkey.py, outside this test-only ticket). It shortens the wait to 5 s; an unlock dialog may flash.
-    @unittest.expectedFailure
+    # `security find-generic-password -w` on a LOCKED keychain waits for an unlock prompt and never exits; localkey must read that timeout as an
+    # ERROR (SEC-LOCALKEY-LOCKED-01), never as absent. The wait is shortened to 5 s here; an unlock dialog may flash.
     def test_a_locked_keychain_is_an_error_never_absent(self):
         k = localkey.get_or_create()
         k.wipe()

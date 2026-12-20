@@ -8,7 +8,7 @@ file. OSS_LOCAL_KEY_BACKEND=file skips the Keychain (headless boxes, CI).
 The stored value is "<kid>:<base64 key>". The key is read only by load()/get_or_create() on the encrypt and decrypt paths,
 is held in a bytearray that is wiped after use (best effort, see crypto.py), and is never logged or printed; error
 messages never contain it or the contents of the key file."""
-import base64, binascii, os, subprocess, sys
+import base64, binascii, errno, os, subprocess, sys
 from .. import paths
 
 SERVICE = "oss-local-at-rest"
@@ -54,13 +54,25 @@ def key_file():
 NOT_FOUND = 44   # `security find-generic-password` exit status for "item could not be found" (errSecItemNotFound)
 
 
+NO_BINARY = 127  # `security` does not exist here (the only "could not run" case that means "no Keychain on this machine")
+TIMEOUT = 124    # it ran but did not finish: a locked Keychain waits for an unlock prompt forever. An ERROR, never "absent".
+UNRUNNABLE = 126  # it exists but could not be run or failed in some other unexpected way. Also an error.
+
+
 def _security(args, stdin=None):
-    """Run the macOS `security` CLI; returns (returncode, stdout). 127 = it could not be run at all. Tests replace this; they
-    never touch the real Keychain."""
+    """Run the macOS `security` CLI; returns (returncode, stdout). NO_BINARY (127) only when the binary is missing; a timeout is TIMEOUT
+    (124) and any other failure to run it is UNRUNNABLE (126), so a locked or hung Keychain can never read as "no key here". Tests replace
+    this; they never touch the real Keychain."""
     try:
         r = subprocess.run(["security", *args], capture_output=True, text=True, timeout=30, input=stdin)
-    except (OSError, subprocess.SubprocessError):
-        return 127, ""
+    except FileNotFoundError:
+        return NO_BINARY, ""
+    except subprocess.TimeoutExpired:
+        return TIMEOUT, ""
+    except OSError as e:
+        return (NO_BINARY if e.errno == errno.ENOENT else UNRUNNABLE), ""
+    except subprocess.SubprocessError:
+        return UNRUNNABLE, ""
     return r.returncode, r.stdout
 
 
@@ -94,7 +106,7 @@ def _from_keychain():
     rc, out = _security(["find-generic-password", "-s", SERVICE, "-a", _account(), "-w"])
     if rc == 0 and out.strip():
         return _parse(out), None
-    if rc in (NOT_FOUND, 127):          # not found, or no `security` binary at all
+    if rc in (NOT_FOUND, NO_BINARY):    # not found, or no `security` binary at all
         return None, None
     return None, f"the macOS Keychain could not be read (security exit {rc}); unlock it, or set OSS_LOCAL_KEY_BACKEND=file to use the key file"
 
@@ -149,8 +161,13 @@ def _create():
         # `security -i` takes the command on stdin, so the key is never on argv. No -U: an existing item is never
         # overwritten. Success is verified by reading it back (the interactive mode's exit status is not trusted).
         cmd = f'add-generic-password -s {SERVICE} -a "{_account().replace(chr(34), "")}" -w {value}\n'
-        _security(["-i"], stdin=cmd)
-        back, _ = _from_keychain()
+        rc, _ = _security(["-i"], stdin=cmd)
+        if rc in (TIMEOUT, UNRUNNABLE):
+            # The write may still land (an unlock prompt answered later), so a file key now could become a second key. Refuse.
+            raise LocalKeyError(f"the macOS Keychain did not answer (security exit {rc}); unlock it, or set OSS_LOCAL_KEY_BACKEND=file to use the key file")
+        back, err = _from_keychain()
+        if err:
+            raise LocalKeyError(err)
         if back is not None:
             ok = back.kid == kid
             back.wipe()

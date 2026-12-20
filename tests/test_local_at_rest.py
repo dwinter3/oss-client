@@ -1,7 +1,7 @@
 """GRM-46 / GRM-47: capture and pull encrypt at rest under a local key by default (local-aesgcm-v1); --plaintext opts out loudly;
 hydrate and push read both forms and fail closed on a missing or wrong key. The macOS `security` CLI is always mocked: these tests
 never touch the real Keychain, and OSS_HOME is a temp dir."""
-import base64, contextlib, io, json, os, stat, sys, unittest  # noqa: E401
+import base64, contextlib, errno, io, json, os, stat, subprocess, sys, unittest  # noqa: E401
 from pathlib import Path
 from unittest import mock
 
@@ -178,6 +178,70 @@ class Keychain(T):
         mock.patch.stopall()                      # the real wrapper, with subprocess itself mocked
         with mock.patch.object(localkey.subprocess, "run", side_effect=FileNotFoundError):
             self.assertEqual(localkey._security(["find-generic-password"]), (127, ""))
+
+
+    # SEC-LOCALKEY-LOCKED-01: a timeout (a locked Keychain waits for an unlock prompt) is an error, never "absent".
+    def no_file_key(self):
+        self.assertFalse(localkey.key_file().exists(), "a second key was minted")
+
+    def test_the_wrapper_maps_each_failure_to_its_own_code(self):
+        mock.patch.stopall()
+        for exc, want in ((FileNotFoundError(), 127), (OSError(errno.ENOENT, "x"), 127), (PermissionError(errno.EACCES, "x"), 126),
+                          (subprocess.TimeoutExpired("security", 30), 124), (subprocess.SubprocessError("x"), 126)):
+            with self.subTest(exc=repr(exc)), mock.patch.object(localkey.subprocess, "run", side_effect=exc):
+                self.assertEqual(localkey._security(["find-generic-password"]), (want, ""))
+
+    def test_a_timeout_on_find_is_an_error_and_nothing_is_minted(self):
+        for code in (localkey.TIMEOUT, localkey.UNRUNNABLE, 36, 1):
+            with self.subTest(code=code):
+                self.fail_find = code
+                key, err = localkey._from_keychain()
+                self.assertIsNone(key)
+                self.assertIn("could not be read", err)
+                for fn in (localkey.load, localkey.get_or_create, localkey.require):
+                    with self.assertRaises(localkey.LocalKeyError):
+                        fn()
+                self.no_file_key()
+                self.assertEqual(self.store, {})
+
+    def test_no_binary_and_not_found_are_still_absent(self):
+        for code in (localkey.NO_BINARY, localkey.NOT_FOUND):
+            self.fail_find = code
+            self.assertEqual(localkey._from_keychain(), (None, None))
+        self.fail_find = 0
+        self.assertEqual(localkey._from_keychain(), (None, None))             # nothing stored: 44 from the fake
+
+    def test_a_timeout_on_the_add_does_not_fall_back_to_a_file_key(self):
+        real = self.fake
+
+        def slow_add(args, stdin=None):
+            if args == ["-i"]:
+                return localkey.TIMEOUT, ""
+            return real(args, stdin)
+        with mock.patch.object(localkey, "_security", side_effect=slow_add):
+            with self.assertRaises(localkey.LocalKeyError):
+                localkey.get_or_create()
+        self.no_file_key()
+
+    def test_a_timeout_on_the_read_back_does_not_fall_back_to_a_file_key(self):
+        real = self.fake
+        n = []
+
+        def hang_after_add(args, stdin=None):
+            if args == ["-i"]:
+                n.append(1)
+            if n and args[0] == "find-generic-password":
+                return localkey.TIMEOUT, ""
+            return real(args, stdin)
+        with mock.patch.object(localkey, "_security", side_effect=hang_after_add):
+            with self.assertRaises(localkey.LocalKeyError):
+                localkey.get_or_create()
+        self.no_file_key()
+
+    def test_a_failed_write_that_reports_cleanly_still_falls_back(self):
+        self.add_fails = True
+        localkey.get_or_create().wipe()
+        self.assertTrue(localkey.key_file().exists())
 
 
 class PlaintextLeftover(T):
