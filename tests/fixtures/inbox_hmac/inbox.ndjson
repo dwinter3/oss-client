@@ -1,0 +1,3 @@
+{"id": "m0000001", "from": "bt-oss-pm", "to": "fixture-agent", "text": "[ab:m0000001 from bt-oss-pm]\nplain ascii body", "at": 1800000000.25, "seq": 1800000000000000001, "mac": "fd2fd253bba40922b3d187f32e1203105c02bdc5364a01294796cad5aad78b32"}
+{"id": "m0000002", "from": "peer é名前", "to": "fixture-agent", "text": "unicode → \"quotes\" \\ back\\slash\ttab\nline two 😀", "at": 1800000001.0, "seq": 1800000000000000002, "mac": "dc4f553183b42f7daaa285d62f9eef64fc962be7bc4ba534423c642f7599dce7"}
+{"id": "m0000003", "from": "", "to": "fixture-agent", "text": "last", "at": 1800000002, "seq": 3, "mac": "c75f4ebfddf6deb5a7f0bca24b97f33f9acc2d0ebfc5d911cc0e6acfbf785d6c"}

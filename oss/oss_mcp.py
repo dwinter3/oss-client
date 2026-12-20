@@ -14,7 +14,7 @@ server declares "pull" in <inbox>.lock, runs no pump, and the daemon writes its 
 
 Newline-delimited JSON-RPC 2.0 on stdin/stdout. Standard library only.
 """
-import argparse, difflib, hashlib, hmac, json, os, re, socket, stat, sys, tempfile, threading, time  # noqa: E401
+import argparse, difflib, json, os, re, socket, stat, sys, tempfile, threading, time  # noqa: E401
 
 OUT = threading.Lock()
 CHANNEL_INBOX = os.environ.get("AB_CHANNEL_INBOX", "")
@@ -38,33 +38,22 @@ def _log(event, **kw):
 
 
 # ---------------------------------------------------------------- signed inbox records (SEC-INBOX-HMAC)
-# The daemon signs every record it appends (see ClaudeChannel in bridged.py; this file is a standalone script, so the few
-# lines below are the reader's copy and a test pins the two together). A reader that has the agent's key drops any record
-# whose mac does not verify; when the agent was joined with signing (AB_INBOX_SIGNED=1) a missing or unusable key stops the
-# read instead of falling back to "accept everything".
-INBOX_MAC_LABEL = "oss-inbox-v1"
+# The daemon signs every record it appends (ClaudeChannel in bridged.py). The MAC, the key checks and the legacy-slot
+# rule live in inbox_sig.py; the names below stay here so a reader still calls oss_mcp.inbox_rec_ok. This file is also
+# run as a script, so the import accepts a package load and a plain one. A reader that has the agent's key drops any
+# record whose mac does not verify; when the agent was joined with signing (AB_INBOX_SIGNED=1) a missing or unusable
+# key stops the read instead of falling back to "accept everything".
+try:
+    from . import inbox_sig as _sig
+except ImportError:
+    # Run as a script (the generated MCP config is `python -I oss_mcp.py`): -I leaves this file's directory off sys.path.
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import inbox_sig as _sig
 
-
-class InboxKeyError(Exception):
-    pass
-
-
-def inbox_canon(rec):
-    return json.dumps([INBOX_MAC_LABEL, rec.get("id"), rec.get("from"), rec.get("to"), rec.get("text"), rec.get("at"), rec.get("seq")],
-                      ensure_ascii=False, separators=(",", ":")).encode()
-
-
-def inbox_rec_ok(key, rec, expect_to=None):
-    mac = rec.get("mac")
-    if not isinstance(mac, str) or not re.fullmatch(r"[0-9a-f]{64}", mac):
-        return False
-    if not (all(isinstance(rec.get(k), str) for k in ("id", "from", "to", "text"))
-            and isinstance(rec.get("at"), (int, float)) and not isinstance(rec.get("at"), bool)
-            and isinstance(rec.get("seq"), int) and not isinstance(rec.get("seq"), bool)):
-        return False
-    if not hmac.compare_digest(mac, hmac.new(key, inbox_canon(rec), hashlib.sha256).hexdigest()):
-        return False
-    return not (expect_to and rec["to"] and rec["to"] != expect_to)
+INBOX_MAC_LABEL = _sig.INBOX_MAC_LABEL
+InboxKeyError = _sig.InboxKeyError
+inbox_canon = _sig.inbox_canon
+inbox_rec_ok = _sig.inbox_rec_ok
 
 
 class Verifier:
@@ -78,39 +67,24 @@ class Verifier:
     def load(cls, inbox, role):
         inbox = os.path.expanduser(inbox)
         required = os.environ.get("AB_INBOX_SIGNED") == "1"
-        path = inbox + ".key"
-        try:
-            st = os.lstat(path)
-        except FileNotFoundError:
+        path = inbox + ".key"   # not inbox_key_path: this reader does not normalise the path through Path
+        kind, payload = _sig.classify_key(path)
+        if kind == "absent":
             if required:
                 raise InboxKeyError("inbox key is missing; re-run `oss join --agent " + (os.environ.get("AB_AGENT") or "NAME") + "`") from None
             return None
-        except OSError as e:
-            raise InboxKeyError(f"inbox key unreadable: {type(e).__name__}") from None
-        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or st.st_mode & 0o077:
+        if kind == "unreadable":
+            raise InboxKeyError(f"inbox key unreadable: {payload}") from None
+        if kind == "mode":
             raise InboxKeyError("inbox key is not an owner-only regular file; re-run `oss join`")
-        try:
-            with open(path) as fh:
-                d = json.load(fh)
-            key = bytes.fromhex(d["key"])
-            if d.get("v") != 1 or len(key) != 32:
-                raise ValueError("shape")
-        except (OSError, ValueError, KeyError, TypeError):
+        if kind == "corrupt":
             raise InboxKeyError("inbox key file is corrupt; re-run `oss join`") from None
-        legacy = d.get("legacy") if isinstance(d.get("legacy"), dict) else {}
-        return cls(key, legacy, role, os.environ.get("AB_AGENT") or None)
+        return cls(payload["key"], payload["legacy"], role, os.environ.get("AB_AGENT") or None)
 
     def reject_reason(self, rec, ino, end):
         """None when the record may be delivered, else why not. Migration rule: a record with no mac is accepted only when it
         lies wholly inside the part of the same file that existed when the key was created."""
-        if not isinstance(rec, dict):
-            return "malformed"
-        if "mac" in rec:
-            return None if inbox_rec_ok(self.key, rec, self.expect_to) else "bad-mac"
-        bound = self.legacy.get(self.role)
-        if isinstance(bound, list) and len(bound) == 2 and bound[0] == ino and end <= bound[1]:
-            return None
-        return "unsigned"
+        return _sig.reject_reason(self.key, self.legacy, self.role, self.expect_to, rec, ino, end)
 
 
 def _reject(reason, offset):
