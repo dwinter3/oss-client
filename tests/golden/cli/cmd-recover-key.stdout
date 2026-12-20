@@ -1,0 +1,16 @@
+usage: oss recover-key [-h] [--agent AGENT] [--yes]
+
+Recover an agent's inbox after its signing key was removed. When the key is
+gone and the inbox still holds lines, nothing is delivered from it and no new
+key is made on its own, because lines added after the key was deleted cannot
+be told from your own. `oss recover-key --agent NAME --yes` makes a new key
+that trusts no existing line: the old lines stay in the file, untouched, and
+are rejected; new messages are signed and delivered. No network and no hub
+call.
+
+options:
+  -h, --help     show this help message and exit
+  --agent AGENT  the agent whose inbox key was removed (`oss status` lists the
+                 agents joined on this machine)
+  --yes          confirm: make a new key that trusts no existing line
+                 (required; there is no prompt)

@@ -37,6 +37,11 @@ STATUS_DESCRIPTION = ("The short list for this machine, not the diagnostic check
                       "--json keeps the same keys: version, daemon, agents, and hint when there are no agents.")
 UPDATE_HELP = ("install a newer signed release (checksum and attestation checked, stable symlinks flipped, rolled back if it fails); "
                "--rollback returns to the previous version")
+INBOX_HELP = "recover an agent's inbox key after it was removed"
+INBOX_DESCRIPTION = ("Recover an agent's inbox after its signing key was removed. When the key is gone and the inbox still holds lines, nothing is "
+                     "delivered from it and no new key is made on its own, because lines added after the key was deleted cannot be told from your "
+                     "own. `oss recover-key --agent NAME --yes` makes a new key that trusts no existing line: the old lines stay in the file, "
+                     "untouched, and are rejected; new messages are signed and delivered. No network and no hub call.")
 SELF_INSTALL_HELP = "first install from a downloaded wheel into the managed venv"
 SELF_INSTALL_DESCRIPTION = ("Install a downloaded oss_client wheel into a versioned, uv-managed virtual environment under OSS_HOME, then flip the stable "
                             "oss and oss-shim symlinks to it. Use this for the first install from a downloaded wheel; use `oss update` for later upgrades, and `oss update --pin VERSION` to hold at one version.")
@@ -48,6 +53,7 @@ COMMON_OPTIONS = ("Common options (run `oss <command> --help` for all of them):\
                   "  status  [--json | --compact]\n"
                   "  uninstall [--dry-run] [--yes] [--keep-agents] [--purge]\n"
                   "  devices [retire ID] [--self] [--yes]\n"
+                  "  recover-key --agent NAME --yes\n"
                   "  whoami  [--json]\n"
                   "  update  [--from WHEEL] [--tag TAG] [--rollback] [--pin VERSION | --unpin]\n"
                   "  self-install --wheel WHEEL")

@@ -255,6 +255,11 @@ def cmd_join(a):
             raise SystemExit(f"oss: {mod.binary()[0]} is not on PATH; install it first")
         if need and vtuple(ver) and vtuple(ver) < need:
             raise SystemExit(f"oss: {a.harness} {ver} is older than the supported minimum {'.'.join(map(str, need))}")
+        if spec.get("inbox_signed"):   # SEC-INBOX-RECREATE-01: a lost key with a nonempty inbox stops the join before anything is written
+            try:
+                bridged.inbox_key_preflight(ctx.inbox)
+            except bridged.InboxKeyLost as e:
+                die(1, f"oss join: {e}. The inbox was left untouched and nothing was changed.")
         try:
             h = ask(sock, {"op": "hello"})
         except OSError:
@@ -1098,6 +1103,24 @@ def cmd_devices(a):
     return uninstall.cmd_devices(a, say, err)
 
 
+def cmd_recover_key(a):
+    """`oss recover-key --agent NAME --yes` (SEC-INBOX-RECREATE-01). Local only: no network, no hub call, the inbox files are not touched."""
+    if not a.agent:
+        die(2, "oss recover-key: name the agent with --agent NAME (`oss status` lists them)")
+    if not getattr(a, "yes", False):
+        die(2, "oss recover-key: this makes a new inbox key that trusts NO line already in the inbox (they stay on disk and are rejected). "
+               "Add --yes to confirm; there is no prompt.")
+    ad, _ = load_agent(a.agent)
+    inbox = paths.agent_dir(a.agent) / "inbox.jsonl"
+    try:
+        got = bridged.recover_inbox_key(str(inbox))
+    except bridged.InboxKeyError as e:
+        die(1, f"oss recover-key: {e}")
+    say(f"  inbox key: new key made for {a.agent}; no existing line is trusted")
+    say(f"  inbox untouched: {got['sizes']['inbox']} bytes, pull inbox {got['sizes']['pull']} bytes (old lines stay on disk and are rejected)")
+    return 0
+
+
 def cmd_whoami(a):
     _, agents_raw = _status_snapshot()
     rows = diag.whoami_rows(agents_raw, bridged, _redact_home)
@@ -1158,6 +1181,7 @@ _EXAMPLES = {
     "hydrate": "oss hydrate --harness claude --in my-records --workspace my-project", "push": "oss push --scope team_NAME --in my-records",
     "pull": "oss pull --scope team_NAME --out my-records", "uninstall": "oss uninstall --dry-run", "who": "oss who",
     "self-install": "oss self-install --wheel ./oss_client-0.1.4-py3-none-any.whl",
+    "recover-key": "oss recover-key --agent my-agent-name --yes",
 }
 _HARNESS_ERR_RE = re.compile(r"argument [^:]*: (?:unknown|invalid) harness ")
 _CHOICE_RE = re.compile(r"invalid choice: '?(.*?)'? \(choose from (.*)\)\s*$")
@@ -1370,6 +1394,10 @@ def main(argv=None):
     dv.add_argument("--self", action="store_true", help="allow retiring this machine's own device")
     dv.add_argument("--yes", action="store_true", help="do not ask for confirmation")
     dv.set_defaults(fn=cmd_devices)
+    ibr = sub.add_parser("recover-key", help=helptopics.INBOX_HELP, description=helptopics.INBOX_DESCRIPTION)
+    ibr.add_argument("--agent", type=_agent_name, help="the agent whose inbox key was removed (`oss status` lists the agents joined on this machine)")
+    ibr.add_argument("--yes", action="store_true", help="confirm: make a new key that trusts no existing line (required; there is no prompt)")
+    ibr.set_defaults(fn=cmd_recover_key)
     wm = sub.add_parser("whoami", help=helptopics.WHOAMI_HELP, description=helptopics.WHOAMI_DESCRIPTION)
     wm.add_argument("--json", action="store_true", help="emit JSON: {version, agents: [{agent, harness, agent_id, generation, tenant, hub, bound}]}")
     wm.set_defaults(fn=cmd_whoami)
