@@ -306,7 +306,12 @@ def cmd_join(a):
             bound_now = True
             say(f"  bound generation {b['generation']}")
         if spec.get("inbox_signed"):
-            bridged.ensure_inbox_key(ctx.inbox)   # SEC-INBOX-HMAC: owner-only key beside the inbox; the daemon signs, readers verify
+            try:
+                bridged.ensure_inbox_key(ctx.inbox)   # SEC-INBOX-HMAC: owner-only key beside the inbox; the daemon signs, readers verify
+            except bridged.InboxKeyError as e:       # a lost key (no preflight caught it) or a filesystem without hard links
+                # Not die(): the rollback below prints the exception ("oss: join failed: <this text>; rolling back"), so printing it here too said it twice.
+                # The rollback unbinds and removes what this run made, so nothing is kept.
+                raise CliExit(1, f"oss join: {e}. Nothing was kept; fix this and run `oss join` again.") from None
             say("  inbox key: set (records are signed)")
         bridged.ensure_pin(cfg_path, name, adir / "pin")   # SEC-AGENT-PIN: hash in the daemon's ledger, pin in this agent's own config
         say("  identity pin: set (only this agent's harness config carries it)")
@@ -1262,6 +1267,8 @@ def main(argv=None):
                 + "and a bilateral link with POST /v1/scopes/{root}/links (both sides call it).\n"
                 + "Claude Code's launch dialog is confirmed in the terminal; a machine admin can pre-approve\n"
                 + "the oss channel plugin in Claude Code managed-settings.json (allowedChannelPlugins).\n\n"
+                + "Docs: https://github.com/dwinter3/oss-client/tree/main/docs (CLI-ERRORS.md: exit codes and errors;\n"
+                + "INBOX-SIGNING.md and INBOX-RECOVERY.md: the inbox key and a lost key).\n\n"
                 + helptopics.SUPPORT)
     sub = p.add_subparsers(dest="cmd", required=True, metavar="COMMAND", parser_class=_SubParser)
     hp = sub.add_parser("help", help="help topics: `oss help messaging` says where send, reply, inbox, search and the rest live")
@@ -1317,7 +1324,7 @@ def main(argv=None):
                     help="print one compact line per agent (name, harness, state, last_seen)")
     s.set_defaults(fn=cmd_status)
     run_harnesses = ["claude", "opencode", "agy", "codex", "grok", "kimi"]
-    r = sub.add_parser("run", help="launch a harness with the right flags",
+    r = sub.add_parser("run", help="start a joined agent's Claude Code with its OSS channel flags",
                        description="Launch a joined harness. With no Claude Code managed allowlist, confirm its "
                                    "channel dialog in the terminal; oss never answers it. A machine admin can "
                                    "pre-approve the oss plugin in managed-settings.json (allowedChannelPlugins).",

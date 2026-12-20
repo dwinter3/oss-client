@@ -25,7 +25,7 @@ class Recreate(Base):
         self.keyp = Path(b.inbox_key_path(self.inbox))
         self.marker = Path(sig.keyed_marker_path(self.keyp))
         self.now = [1000.0]
-        for t in (mock.patch.object(sig, "_CLOCK", lambda: self.now[0]),):
+        for t in (mock.patch.object(sig._kf, "_CLOCK", lambda: self.now[0]),):
             t.start()
             self.addCleanup(t.stop)
         sig._REFUSED_AT.clear()

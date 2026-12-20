@@ -24,6 +24,7 @@ EXIT = {
     'oss hydrate --harness claude --in missing --workspace proj': 2,
     'oss hydrate --harness claude --in empty --workspace proj': 1,
     'oss join --harness claude --agent sunny --daemon-config nope.json': 1,
+    'oss recover-key --agent sunny': 2,
 }
 
 

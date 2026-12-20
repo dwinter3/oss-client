@@ -828,14 +828,22 @@ def daemon_call(req, path=None):
     return json.loads(buf or b"{}")
 
 
+_TOOL_KEYLOG = {}   # inbox path -> KeyLogLimiter for the oss_inbox tool (the long-lived MCP server calls the tool again and again)
+
+
 def inbox_tool(args):
     if not CHANNEL_INBOX:
         return True, "this server has no agent inbox"
+    limiter = _TOOL_KEYLOG.setdefault(CHANNEL_INBOX, KeyLogLimiter(lambda: _KEYLOG_CLOCK()))   # one per inbox, the pump's rule: OC-TOOL-KEYLOG-RATE-01
     try:
-        return _inbox_tool(args)
+        out = _inbox_tool(args)
     except InboxKeyError as e:
-        _log("inbox-key-unusable", error=str(e)[:120])
+        fields = limiter.fail(str(e)[:120])
+        if fields:
+            _log("inbox-key-unusable", **fields)   # at most once per 60 s per inbox, then `suppressed`; the answer below is the same every call
         return True, f"the inbox cannot be verified ({e}); no message was read"
+    limiter.ok()      # a call that got through is a recovery: the next failure logs at once
+    return out
 
 
 def _inbox_tool(args):

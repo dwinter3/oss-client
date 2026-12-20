@@ -16,7 +16,8 @@ positional arguments:
                   check is ok, 1 on any warn or fail
     status        short list of agents joined on this machine, not the
                   diagnostic checklist (`oss doctor` is that)
-    run           launch a harness with the right flags
+    run           start a joined agent's Claude Code with its OSS channel
+                  flags
     capture       read a harness's local history, memory and settings into
                   redacted JSONL records (claude (Claude Code) and codex
                   (OpenAI Codex CLI) only)
@@ -73,6 +74,9 @@ Approve an enterprise join request with POST /v1/enterprises/{ent}/requests/{hum
 and a bilateral link with POST /v1/scopes/{root}/links (both sides call it).
 Claude Code's launch dialog is confirmed in the terminal; a machine admin can pre-approve
 the oss channel plugin in Claude Code managed-settings.json (allowedChannelPlugins).
+
+Docs: https://github.com/dwinter3/oss-client/tree/main/docs (CLI-ERRORS.md: exit codes and errors;
+INBOX-SIGNING.md and INBOX-RECOVERY.md: the inbox key and a lost key).
 
 Help and bug reports: https://github.com/dwinter3/oss-client/issues. Run `oss doctor --report` and paste its output;
 home paths, tokens and URLs are redacted and no message text is included.

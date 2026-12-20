@@ -113,6 +113,32 @@ oss: no capture data found in empty; did you mean the --out directory written by
 
 If the directory has capture data but 0 records can be used (unreadable objects, or records from the same harness, which are skipped unless `--include-own`), `hydrate` prints a warning with the same layout on stderr and exits 0.
 
+## A deleted inbox key: `oss recover-key`
+
+When a joined agent's inbox key is deleted and the inbox has bytes in it, nothing is delivered from them and no key is made on its own. `oss join` stops before it writes anything (exit 1):
+
+> `oss join: inbox key removed; run `oss recover-key --agent NAME --yes`. The inbox was left untouched and nothing was changed.`
+
+(NAME is the agent.) The way back is `oss recover-key --agent NAME --yes`: it makes a new key that trusts no line already in the inbox and leaves the inbox files as they are. It is local only, with no prompt: without `--yes` it is exit 2 and does nothing.
+
+```
+$ oss recover-key --agent sunny
+oss recover-key: this makes a new inbox key that trusts NO line already in the inbox (they stay on disk and are rejected). Add --yes to confirm; there is no prompt.
+```
+
+A missing `--agent` is exit 2 as well. When the key is usable, or cannot be replaced, it is exit 1: "oss recover-key: inbox key is present and usable: nothing to recover", "oss recover-key: inbox key cannot be replaced: <exception type>", "oss recover-key: inbox key could not be created". The log events and codes (`W_INBOX_KEY_RECREATE_REFUSED`, `E_INBOX_KEY_UNUSABLE`, `inbox-record-rejected` with `reason` `size`) are in [INBOX-SIGNING.md](INBOX-SIGNING.md); the procedure is in [INBOX-RECOVERY.md](INBOX-RECOVERY.md).
+
+## A filesystem without hard links
+
+A new inbox key is published with a hard link (so no reader ever sees a half-written key). Where the link fails with an error that means "no hard links here" (`EPERM`, `ENOTSUP`/`EOPNOTSUPP`, `ENOSYS`, `EXDEV`, `EMLINK`), key creation stops. There is no copy-and-rename fallback: no key and no marker is written and the temporary file is removed. Any other error (`EIO`, `EACCES`, `ENOSPC`, ...) is not reported this way. Put `OSS_HOME` on a local filesystem. The text names the error and the agent's directory; `EPERM` can also mean a protected directory, so it says so:
+
+> `this filesystem does not support hard links (or a protected directory refused one), which inbox key creation needs (EPERM in ~/.oss/agents/NAME); put OSS_HOME on a local filesystem`
+
+- **`oss join` (exit 1)** prints that text as `oss join: <text>. Nothing was kept; fix this and run `oss join` again.`, once, inside the rollback line (`oss: join failed: oss join: <text>. Nothing was kept; ...; rolling back`). The join is rolled back completely: the binding, the agent directory, `agent.json` and the token are gone, so the same `oss join` works on a filesystem that supports links.
+- **`oss recover-key` (exit 1)** prints `oss recover-key: <text>`. The inbox files are untouched and no key is made; run it again once links work.
+
+The event is `inbox-key-create-failed` (ERROR, `E_INBOX_KEY_CREATE_FAILED`, fields `reason` = `link-unsupported` and `errno`); see [INBOX-SIGNING.md](INBOX-SIGNING.md).
+
 ## How paths are shown
 
 An error message shows a path **as you typed it**, or home-relative (`~/...`, `~/.oss/...`, or `$OSS_HOME/...` when you set a custom OSS home). It never shows the resolved absolute path, a temporary directory root or a `/private/...` prefix. For example, a bad `--daemon-config` is echoed as typed:

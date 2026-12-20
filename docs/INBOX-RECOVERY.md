@@ -35,6 +35,36 @@ oss recover-key --agent NAME --yes
 
 Makes a new key that trusts **no** existing line (`legacy` is `{}`). The inbox and pull inbox are not touched: old lines stay on disk and are rejected (`unsigned`, or `bad-mac` for lines signed with the old key), new messages are signed with the new key and delivered. Without `--yes` it exits 2 and does nothing (there is no prompt). It refuses when a usable key exists (nothing to recover); a corrupt or loose key file is replaced. No network and no hub call. It logs `inbox-key-recovered` with the agent and the two file sizes (`inbox_bytes`, `pull_bytes`) and prints those sizes; the key is never printed.
 
+## Missing key and marker
+
+The case the sections above do not cover: the key file is gone **and** neither marker is there (`<inbox>.keyed` beside the key, or the one under `~/.oss/inbox-keyed/`). The key is then simply *absent*, not *lost*, and nothing at read time looks for a signed line.
+
+**What happens today** (pinned by `tests/test_inbox_nomarker_readpath.py` and `tests/test_daemon_signed_check.py`; the table is for the three readers, the daemon's row follows it):
+
+| Inbox history, key and both markers gone | `AB_INBOX_SIGNED` unset | `AB_INBOX_SIGNED=1` (a joined agent's readers) |
+|---|---|---|
+| (a) only unsigned lines | every reader delivers them | the pump, the pull reader and `oss_inbox` by id read nothing and say the key is missing ("inbox key is missing; re-run `oss join`") |
+| (b) lines that carry a `mac` (a signed history) | **every reader delivers them**, key or no key (a finding) | as (a): the three readers stop |
+| (c) both | **every reader delivers all of it** (a finding) | as (a): the three readers stop |
+
+The table is the channel pump, the pull reader (`oss_inbox` list) and `oss_inbox` by id. The daemon's delivery check has its own rule (next list). Two more facts from the same tests:
+
+- With signing unset, a forged line appended after the key and markers were deleted is delivered like any other. The signed-record scan that tells a lost key from a first key runs only when a key would be **created** (join, recover), never on the read path.
+- **The daemon's delivery check now fails closed (SEC-DAEMON-SIGNED-CHECK-01).** Its `has`/`where`/`pulled` used to count any id-bearing line as delivered when there was no key at all, so a forged line carrying a real message id made the daemon skip injecting the real message. Now, with no key file and no marker: a **signed agent** (`ClaudeChannel(signed=True)`, from the spec's `inbox_signed`, the same setting the shim exports to the readers as `AB_INBOX_SIGNED`; the daemon does not read the environment variable itself) counts **nothing** as delivered, and so does an agent not marked signed whose inbox or pull inbox **carries a line with a `mac`** (a key existed). Either way it logs `inbox-key-unusable` (at most once per 60 s per text, then with `suppressed`; the lost-key case, with a marker, also logs `inbox-key-recreate-refused`). The daemon then does **not** skip the message: `inject` refuses to write (the missing-key or lost-key error), nothing is appended, and the daemon's existing inject-failed path holds the message and retries it (bounded by its attempt limit). A legacy unsigned inbox with no signed record is unchanged: its lines still count, with no log line.
+- Nothing is written by a reader in any of these cases: no key, no marker, no change to either inbox file, and no `inbox-key-recreate-refused` line (that event needs a marker or a mac seen when a key is made).
+
+**The rule that applies.** The lead's rule, verbatim: *"A missing key and marker alone cannot establish that an inbox was always unsigned. For signed or ambiguous histories, require fail-closed reads and explicit recovery. Have QA review legacy compatibility before any runtime change."* So an inbox with no key and no marker is **not** proof that it never had one: an attacker who deleted the key, both markers and (if they cared) the `mac` fields looks the same as an inbox from before signing existed, and today's readers accept it as such.
+
+**Recovery, today.** The same command works whether the key is lost or merely absent:
+
+```
+oss recover-key --agent NAME --yes
+```
+
+It makes a key that trusts **no** existing line and leaves both inbox files as they are (tested for a keyless, markerless, mixed history: the old lines are rejected afterwards, a new message is delivered). To keep a message you still need, **copy it out first**: read the line you want from `~/.oss/agents/NAME/inbox.jsonl` (or `inbox.pull.jsonl`) and save it somewhere else, because after recovery every old line is rejected, including your own and including ones the old key signed. Do not edit the inbox files in place; recovery needs them untouched.
+
+**Phase 2 (planned, not done; the daemon part above is the only piece landed):** making the readers (pump, pull reader, `oss_inbox` by id) fail closed for a signed or ambiguous history, with no key and no marker, is **pending a QA legacy-compatibility review**. Until it lands, the table above is the behaviour; a phase 2 change will edit the pinned tests on purpose.
+
 ## Events
 
 | Event | Level | `error_code` | Fields |
@@ -47,7 +77,7 @@ Makes a new key that trusts **no** existing line (`legacy` is `{}`). The inbox a
 ## Gaps
 
 - `oss status` and `oss doctor` report no inbox key state today, so nothing was added to them; a lost key shows in the log lines above and in the join/recover output.
-- A reader of a machine whose key is missing, with **no** marker and no `AB_INBOX_SIGNED=1`, still reads as before (it is not a lost key as far as it can tell; the signed-record scan is not run on the read path).
+- A reader of a machine whose key is missing, with **no** marker and no `AB_INBOX_SIGNED=1`, still reads as before; see "Missing key and marker" above for what is pinned and what is planned.
 - The two checks above are the whole of the evidence (see the attacker note).
 - Lines already on disk when recovery runs are never delivered, even your own old ones; to keep one, copy it out before.
 

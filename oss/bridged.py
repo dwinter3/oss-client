@@ -36,6 +36,10 @@ PKG_VERSION = os.environ.get("OSS_PKG_VERSION") or "dev"
 OC_SAFE = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-")
 RECONCILE_S = 300     # bounded: one API call per 5 minutes while the daemon runs
 POLICY_TTL_S = 30     # peer grants are re-read at most this often, and on every admission or delivery after expiry
+# REPLY-GRANT-01f: the hub accepts at most 3 distinct replies to one peer parent and refuses the next with 409 {"error": <this text>, "code": "E_CONFLICT"}.
+# It is final (a retry of an ACCEPTED reply is answered 202), so it is rejected at once and never retried.
+REPLY_LIMIT_TEXT = "reply limit reached for this message"
+REPLY_LIMIT_REASON = "reply refused by the hub: " + REPLY_LIMIT_TEXT + " (E_CONFLICT); the parent already has 3 accepted replies"
 PEER_MAX_TRIES = 20   # transient 403s (sender presence) before a peer message is classified as denied
 PEER_OFFLINE_S = 900  # ...and only after the sender has looked offline for this long (presence lags restarts)
 PRESENCE_TICK_S = 15  # re-check harness availability this often; heartbeat at once when it changes
@@ -1534,6 +1538,9 @@ def _next_seq():
     return _LAST_SEQ[0]
 
 
+KEYLOG_EVERY_S = 60.0   # ClaudeChannel: one inbox-key-unusable line per 60 s per text when a missing key makes the delivery check refuse
+
+
 class ClaudeChannel:
     """Claude Code through an MCP channel: append to the agent's inbox file; oss_mcp.py in channel mode
     (AB_CHANNEL_INBOX) tails it and emits notifications/claude/channel into the running session.
@@ -1560,6 +1567,7 @@ class ClaudeChannel:
         self.run, self.lsof, self.ps = run, lsof, ps
         self.lsof_cache = lsof_cache if lsof_cache is not None else _LSOF_CACHE
         self.mode_reason = None
+        self.keylog_clock, self._keylog = time.monotonic, {}   # the keyless-refusal log limiter (a test replaces the clock)
 
     def available(self):
         import fcntl
@@ -1685,7 +1693,16 @@ class ClaudeChannel:
                 return
             role = "pull" if Path(path) == self.pull_inbox else "inbox"
             key_path = inbox_key_path(self.inbox)
-            if k is not None:
+            if k is None:
+                # SEC-DAEMON-SIGNED-CHECK-01: no key file, no marker. For a joined agent (signed), or an inbox that carries a signed record (a key
+                # existed), "no key" is not "legacy": counting every id-bearing line as delivered would let a forged line carrying a real message id
+                # suppress that message. Count nothing (like an unusable or lost key); inject() then refuses to write and the daemon's existing
+                # inject-failed path retries. Only a legacy, unsigned inbox with no signed record keeps the old counting.
+                why = self._keyless_refusal()
+                if why:
+                    self._log_keyless(why)
+                    return
+            else:
                 _sig.observe(key_path, k["legacy"], role, ino, file_size, path)
             off = 0
             end = file_size if limit is None else min(limit, file_size)
@@ -1708,6 +1725,28 @@ class ClaudeChannel:
                         log("inbox-record-rejected", reason=why, offset=off, file=Path(path).name)
                         continue
                 yield str(rec["id"]), off
+
+    def _keyless_refusal(self):
+        """Why a missing key (no file, no marker) must fail closed, or None for a legacy unsigned inbox. The same two tests as the readers and
+        `oss join`: the agent signs (the spec's inbox_signed, which is also what the shim exports as AB_INBOX_SIGNED), or an inbox file carries a "mac"."""
+        if self.signed:
+            return "inbox key is missing; re-run `oss join --agent " + (self.agent or "NAME") + "`"
+        if _sig._carries_mac(self.inbox) or _sig._carries_mac(self.pull_inbox):
+            return "inbox key is missing but the inbox holds signed records; run `oss recover-key --agent " + (self.agent or "NAME") + " --yes`"
+        return None
+
+    def _log_keyless(self, text):
+        """inbox-key-unusable, at most once per 60 s per distinct text, then with `suppressed` = how many were held back (the readers' rule)."""
+        now = self.keylog_clock()
+        last = self._keylog
+        if last.get("text") == text and now - last["at"] < KEYLOG_EVERY_S:
+            last["held"] += 1
+            return
+        fields = {"error": text[:80]}
+        if last.get("text") == text and last["held"]:
+            fields["suppressed"] = last["held"]
+        self._keylog = {"text": text, "at": now, "held": 0}
+        log("inbox-key-unusable", **fields)
 
     def where(self, msg_id):
         mid = str(msg_id)
@@ -2209,6 +2248,9 @@ class Daemon:
                 state, reason = "admitted", None
             elif status == 409 and err == "id conflict":
                 state = "rejected"
+            elif (status == 409 and "in_reply_to" in body and err == REPLY_LIMIT_TEXT
+                  and isinstance(res, dict) and res.get("code") == "E_CONFLICT"):
+                state, reason = "rejected", REPLY_LIMIT_REASON   # not "pending": a pending row is re-sent on every push
             elif status == 400:
                 state = "rejected"
             elif status == 403:

@@ -5,6 +5,7 @@
 2. The channel pump logs inbox-key-unusable at most once per 60 s per inbox (injectable clock), the next line carries `suppressed`, a changed text logs at
    once and a recovery resets it.
 Fakes only: temp dirs and a synthetic key; no real key, ~/.oss, Keychain or network."""
+import time
 import contextlib, io, json, os, sys, unittest  # noqa: E401
 from pathlib import Path
 from unittest import mock
@@ -79,9 +80,15 @@ class KeyLogRate(Base):
     def run_pump(self, steps, total):
         """Run channel_pump with a fake clock that advances 1 s per sleep; steps = {sleep number: callable}. Returns the inbox-key-unusable lines."""
         clock, n = Clock(), [0]
-        stop = __import__("threading").Event()
+        threading = __import__("threading")
+        stop = threading.Event()
+        me, real_sleep = threading.get_ident(), time.sleep
 
-        def sleep(_s):
+        def sleep(s):
+            # time.sleep is patched process-wide: a background thread left by another test (a pump, a listener) must not
+            # advance this fake clock or use up the step numbers. Only the pump running in this thread counts (TEST-KEYLOG-FLAKE-01).
+            if threading.get_ident() != me:
+                return real_sleep(s)
             clock.t += 1.0
             n[0] += 1
             if n[0] in steps:
@@ -117,6 +124,16 @@ class KeyLogRate(Base):
         lines = self.run_pump({3: lambda: self.key(0o600), 5: lambda: (self.append(self.inbox, {"id": "b", "text": "b"}), self.key(0o644))}, 9)
         self.assertEqual(len(lines), 2, lines)                  # the first failure, and the new failure right after recovering (1 s later, not 60)
         self.assertTrue(all("suppressed" not in x for x in lines), lines)
+
+    def test_sleeps_from_other_threads_do_not_move_the_fake_clock(self):
+        # TEST-KEYLOG-FLAKE-01: time.sleep is patched process-wide, so a leftover thread from another test could use up step numbers;
+        # here a foreign thread sleeps twice right after the recovery, which made steps 4 and 5 run with no pump poll in between (1 line, not 2).
+        def foreign():
+            th = __import__("threading").Thread(target=lambda: (time.sleep(0.001), time.sleep(0.001)))
+            th.start()
+            th.join()
+        lines = self.run_pump({3: lambda: (self.key(0o600), foreign()), 5: lambda: (self.append(self.inbox, {"id": "b", "text": "b"}), self.key(0o644))}, 9)
+        self.assertEqual(len(lines), 2, lines)
 
     def test_a_changed_error_text_logs_at_once(self):
         lines = self.run_pump({3: lambda: (Path(str(self.inbox) + ".key").write_text("not json"), os.chmod(str(self.inbox) + ".key", 0o600))}, 6)
