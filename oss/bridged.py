@@ -1538,6 +1538,9 @@ def _next_seq():
     return _LAST_SEQ[0]
 
 
+KEYLOG_EVERY_S = 60.0   # ClaudeChannel: one inbox-key-unusable line per 60 s per text when a missing key makes the delivery check refuse
+
+
 class ClaudeChannel:
     """Claude Code through an MCP channel: append to the agent's inbox file; oss_mcp.py in channel mode
     (AB_CHANNEL_INBOX) tails it and emits notifications/claude/channel into the running session.
@@ -1564,6 +1567,7 @@ class ClaudeChannel:
         self.run, self.lsof, self.ps = run, lsof, ps
         self.lsof_cache = lsof_cache if lsof_cache is not None else _LSOF_CACHE
         self.mode_reason = None
+        self.keylog_clock, self._keylog = time.monotonic, {}   # the keyless-refusal log limiter (a test replaces the clock)
 
     def available(self):
         import fcntl
@@ -1689,7 +1693,16 @@ class ClaudeChannel:
                 return
             role = "pull" if Path(path) == self.pull_inbox else "inbox"
             key_path = inbox_key_path(self.inbox)
-            if k is not None:
+            if k is None:
+                # SEC-DAEMON-SIGNED-CHECK-01: no key file, no marker. For a joined agent (signed), or an inbox that carries a signed record (a key
+                # existed), "no key" is not "legacy": counting every id-bearing line as delivered would let a forged line carrying a real message id
+                # suppress that message. Count nothing (like an unusable or lost key); inject() then refuses to write and the daemon's existing
+                # inject-failed path retries. Only a legacy, unsigned inbox with no signed record keeps the old counting.
+                why = self._keyless_refusal()
+                if why:
+                    self._log_keyless(why)
+                    return
+            else:
                 _sig.observe(key_path, k["legacy"], role, ino, file_size, path)
             off = 0
             end = file_size if limit is None else min(limit, file_size)
@@ -1712,6 +1725,28 @@ class ClaudeChannel:
                         log("inbox-record-rejected", reason=why, offset=off, file=Path(path).name)
                         continue
                 yield str(rec["id"]), off
+
+    def _keyless_refusal(self):
+        """Why a missing key (no file, no marker) must fail closed, or None for a legacy unsigned inbox. The same two tests as the readers and
+        `oss join`: the agent signs (the spec's inbox_signed, which is also what the shim exports as AB_INBOX_SIGNED), or an inbox file carries a "mac"."""
+        if self.signed:
+            return "inbox key is missing; re-run `oss join --agent " + (self.agent or "NAME") + "`"
+        if _sig._carries_mac(self.inbox) or _sig._carries_mac(self.pull_inbox):
+            return "inbox key is missing but the inbox holds signed records; run `oss recover-key --agent " + (self.agent or "NAME") + " --yes`"
+        return None
+
+    def _log_keyless(self, text):
+        """inbox-key-unusable, at most once per 60 s per distinct text, then with `suppressed` = how many were held back (the readers' rule)."""
+        now = self.keylog_clock()
+        last = self._keylog
+        if last.get("text") == text and now - last["at"] < KEYLOG_EVERY_S:
+            last["held"] += 1
+            return
+        fields = {"error": text[:80]}
+        if last.get("text") == text and last["held"]:
+            fields["suppressed"] = last["held"]
+        self._keylog = {"text": text, "at": now, "held": 0}
+        log("inbox-key-unusable", **fields)
 
     def where(self, msg_id):
         mid = str(msg_id)
