@@ -15,7 +15,7 @@ from test_bridged import load_mcp  # noqa: E402
 from test_peer_bind import PeerBase  # noqa: E402
 
 LIMIT = (409, {"error": "reply limit reached for this message", "code": "E_CONFLICT"})
-REASON = "reply refused by the hub: reply limit reached for this message (E_CONFLICT); the parent already has 3 accepted replies"
+REASON = "reply refused by the hub: reply limit reached for this message (E_CONFLICT); the parent has reached the hub's reply limit"
 
 
 class CapHub:
@@ -89,6 +89,14 @@ class ReplyLimit(PeerBase):
                 st = "rejected"
             self.assertEqual(st, want, answer)
 
+    def test_a_different_text_with_the_same_prefix_is_not_the_limit_answer_and_stays_pending(self):
+        mid = self.parent()
+        for text in ("reply limit exceeded", "reply limit reached for this message, retry", "Reply limit reached for this message"):
+            self.api.script = [(409, {"error": text, "code": "E_CONFLICT"})]
+            rid, st = self.d.peer_reply(self.t_work, mid, "x " + text)
+            self.assertEqual(st, "pending", text)                       # only the exact text is final: a prefix or case match must not be
+            self.assertEqual(self.ledger.peer_row(rid)["state"], "pending")
+
     def test_pending_answers_are_still_retried_by_the_push_loop(self):
         mid = self.parent()
         self.api.script = [(409, {"error": "peer state changed, retry with same id"})]
@@ -133,7 +141,8 @@ class ReplyLimit(PeerBase):
         self.assertTrue(is_err)
         self.assertIn("reply limit reached for this message", text)
         self.assertIn("E_CONFLICT", text)
-        self.assertIn("the parent already has 3 accepted replies", text)
+        self.assertIn("the parent has reached the hub's reply limit", text)
+        self.assertNotIn(" 3 ", text, "the hub's constant is not copied into the client text")
         self.assertEqual(len(calls), 1, "the tool makes one daemon call and does not retry")
         self.assertEqual(len([c for c in self.api.calls if c.get("in_reply_to") == mid]), 1, "and the hub got one request")
 
