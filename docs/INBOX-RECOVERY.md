@@ -76,7 +76,7 @@ It makes a key that trusts **no** existing line and leaves both inbox files as t
 | Event | Level | `error_code` | Fields |
 |---|---|---|---|
 | `inbox-key-recreate-refused` | WARN | `W_INBOX_KEY_RECREATE_REFUSED` | `agent`, `recover` (the command) |
-| `inbox-key-scan-refused` | WARN | none | `reason` (`too-large`), `file` (the file name), `bytes` (its size), `cap` (256 MiB) | an inbox or pull inbox over the scan cap, with no key and no marker, cannot be checked for signed records and is refused like a signed history (once per file state) |
+| `inbox-key-scan-refused` | WARN | `W_INBOX_KEY_SCAN_REFUSED` | `reason` (`too-large`), `file` (the file name), `bytes` (its size), `cap` (256 MiB) | an inbox or pull inbox over the scan cap, with no key and no marker, cannot be checked for signed records and is refused like a signed history (once per file state) |
 | `inbox-key-recreated` | INFO | none | `agent` |
 | `inbox-key-recovered` | INFO | none | `agent`, `inbox_bytes`, `pull_bytes` |
 | `inbox-key-unusable` | ERROR | `E_INBOX_KEY_UNUSABLE` | `error` ("inbox key removed; run `oss recover-key --agent NAME --yes`", with the agent named, when a reader hits it) |
