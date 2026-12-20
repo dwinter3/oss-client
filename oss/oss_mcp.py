@@ -49,6 +49,7 @@ except ImportError:
     # Run as a script (the generated MCP config is `python -I oss_mcp.py`): -I leaves this file's directory off sys.path.
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import inbox_sig as _sig
+_sig.on_event = lambda event, **kw: _log(event, **kw)
 
 INBOX_MAC_LABEL = _sig.INBOX_MAC_LABEL
 InboxKeyError = _sig.InboxKeyError
@@ -192,7 +193,7 @@ def channel_pump(inbox, stop=None, poll=0.2, delay=0.0):
                     time.sleep(max(poll, 1.0))
                     continue
                 if ver is not None:
-                    _sig.observe(ver.key_path, ver.legacy, ver.role, st.st_ino, st.st_size)
+                    _sig.observe(ver.key_path, ver.legacy, ver.role, st.st_ino, st.st_size, inbox)
                 with open(inbox, "rb") as fh:
                     fh.seek(offset)
                     data = fh.read(st.st_size - offset)
@@ -359,7 +360,7 @@ def _unread(path, ver=None):
     if st.st_ino != ino or st.st_size < off:
         off = 0
     if ver is not None:
-        _sig.observe(ver.key_path, ver.legacy, ver.role, st.st_ino, st.st_size)
+        _sig.observe(ver.key_path, ver.legacy, ver.role, st.st_ino, st.st_size, path)
     with open(path, "rb") as fh:
         fh.seek(off)
         data = fh.read(st.st_size - off)
@@ -450,7 +451,7 @@ def find_message(inbox, msg_id):
                 st_file = os.fstat(fh.fileno())
                 ino, pos = st_file.st_ino, 0
                 if ver is not None:
-                    _sig.observe(ver.key_path, ver.legacy, ver.role, ino, st_file.st_size)
+                    _sig.observe(ver.key_path, ver.legacy, ver.role, ino, st_file.st_size, path)
                 for line in fh:
                     pos += len(line)
                     try:
