@@ -216,6 +216,8 @@ OSS_REGEN_GOLDEN=1 sh tools/test.sh -p test_cli_surface.py   # rewrite tests/gol
 
 It creates `.venv` once and reinstalls only when `pyproject.toml` or the Python changed; it exits nonzero on any failure and does not touch your HOME config.
 
+An opt-in test uses the real macOS Keychain: `OSS_KEYCHAIN_IT=1 python3 -m unittest tests.test_localkey_keychain_it -v` (macOS only; it is skipped by default and in CI). It creates a throwaway keychain file in a temp dir, points the local at-rest key store at it with a unique `oss-it-<uuid>` service, checks create (`security -i`, secret on stdin), not-found (exit 44 is absent) and locked (an error, never absent), then deletes the keychain and restores your keychain search list. It never reads or writes the login keychain items, and prints no secret. `oss/sync/localkey.py` has no keychain argument, so the test wraps its `security` calls from outside.
+
 See docs/SPIKE-CLAUDE-CHANNEL.md and docs/AGY-ADAPTER.md.
 
 ## Harness label in presence
