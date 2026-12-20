@@ -1178,6 +1178,8 @@ class _SubParser(argparse.ArgumentParser):
         cmd = (self.prog or "oss").split()[-1]
         if _HARNESS_ERR_RE.search(message) and "Run 'oss" not in message:   # a bad --harness: keep its text (it already has a did-you-mean when one is close)
             message += _usage_tail(cmd)
+        if message.startswith("the following arguments are required") and "Run 'oss" not in message:   # GRM-43: argparse's text first, then the pointer and example
+            message += "." + _usage_tail(cmd)
         if m and "Run 'oss" not in message:
             bad = m.group(1)
             choices = [c.strip().strip("'\"") for c in m.group(2).split(", ") if c.strip()]
