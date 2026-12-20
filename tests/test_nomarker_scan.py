@@ -148,7 +148,7 @@ class Scan(NoMarker):
         big = self.inbox.parent / "alone.jsonl"
         with open(big, "wb") as fh:
             fh.truncate(kf.MAC_SCAN_HARD_CAP + 1)
-        code = ("import sys; sys.path.insert(0, sys.argv[1]); import inbox_keyfile as kf; assert kf._owner is None; "
+        code = ("import sys; sys.path.insert(0, sys.argv[1]); import inbox_keyfile as kf; assert not hasattr(kf, '_owner'); "
                 "print(kf._carries_mac(sys.argv[2]))")
         r = subprocess.run([sys.executable, "-I", "-c", code, str(Path(kf.__file__).parent), str(big)], capture_output=True, text=True)
         self.assertEqual((r.returncode, r.stdout.strip()), (0, "True"), r.stderr)

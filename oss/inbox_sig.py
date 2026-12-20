@@ -13,13 +13,14 @@ import errno, hashlib, hmac, json, os, re, stat, time  # noqa: E401,F401  (errno
 from pathlib import Path
 
 # The key file's lifecycle (markers, classification, creation, re-creation, recovery) lives in inbox_keyfile.py (REF-INBOX-SIG-SPLIT-01). Every name stays
-# importable from here, the same objects. inbox_keyfile imports nothing from this module at load time: it reaches `_say` and `legacy_slot` through `_owner`.
+# importable from here, the same objects. inbox_keyfile imports nothing from this module at load time: it gets `_say` and `legacy_slot` through two hooks set just below.
 import sys as _sys  # noqa: E402
 try:
     from . import inbox_keyfile as _kf
 except ImportError:      # a plain import (oss/ on sys.path), as oss_mcp.py does when run as a script
     import inbox_keyfile as _kf
-_kf._owner = _sys.modules[__name__]
+_kf.set_event_hook(lambda event, **kw: _say(event, **kw))        # looked up at call time: a test that replaces on_event or legacy_slot still sees it
+_kf.set_legacy_slot_hook(lambda path: legacy_slot(path))
 InboxKeyError = _kf.InboxKeyError
 InboxKeyLost = _kf.InboxKeyLost
 KEY_VERSION = _kf.KEY_VERSION

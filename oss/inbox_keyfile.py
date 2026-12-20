@@ -4,14 +4,44 @@ filesystem has no hard links), re-creating it (refused over a nonempty inbox) an
 
 Everything here is re-exported by oss/inbox_sig.py under its old name, so callers keep importing from there. The MAC, the record reader (iter_lines,
 MAX_RECORD_BYTES), the legacy slots and their digests stay in inbox_sig.py. This module imports nothing from inbox_sig at load time (that would be a
-cycle): the two names it needs from there, the event hook `_say` and `legacy_slot`, are looked up through `_owner`, which inbox_sig sets to itself as soon
-as it has imported this module. They are resolved at call time, so a test that replaces `inbox_sig.on_event` or `inbox_sig.legacy_slot` still sees it.
+cycle): the two things it needs from there, the event hook and `legacy_slot`, come in through two explicit hooks, `set_event_hook` and `set_legacy_slot_hook`,
+which inbox_sig calls once as soon as it has imported this module. Their defaults are safe on their own: events are dropped, and no legacy slot is recorded (so
+nothing already in an inbox is trusted: fail closed). inbox_sig's hooks look `_say` and `legacy_slot` up at call time, so a test that replaces
+`inbox_sig.on_event` or `inbox_sig.legacy_slot` still sees it.
 """
 import errno, hashlib, json, os, stat, time  # noqa: E401
 from pathlib import Path
 
 KEY_VERSION = 1
-_owner = None                    # the inbox_sig module; set by inbox_sig when it imports this one
+
+
+def _no_event(event, **fields):
+    """The default event hook: drop the event."""
+
+
+def _no_legacy_slot(path):
+    """The default legacy-slot hook: no slot, so no existing line is trusted."""
+    return None
+
+
+_event_hook = _no_event
+_legacy_slot_hook = _no_legacy_slot
+
+
+def set_event_hook(fn):
+    """Where this module's events go (fn(event, **fields)); None restores the default, which drops them."""
+    global _event_hook
+    _event_hook = fn or _no_event
+
+
+def set_legacy_slot_hook(fn):
+    """How a legacy slot ([inode, size, digest] of the bytes already in a file, or None) is computed; None restores the default (no slot)."""
+    global _legacy_slot_hook
+    _legacy_slot_hook = fn or _no_legacy_slot
+
+
+def _emit(event, **fields):
+    _event_hook(event, **fields)
 
 
 class InboxKeyError(Exception):
@@ -242,8 +272,7 @@ def _carries_mac(path):
         return hit
     if st.st_size > MAC_SCAN_HARD_CAP:
         found = True
-        if _owner is not None:               # inbox_keyfile imported on its own: the answer still stands, there is just no event hook
-            _owner._say("inbox-key-scan-refused", reason="too-large", file=os.path.basename(p), bytes=st.st_size, cap=MAC_SCAN_HARD_CAP)
+        _emit("inbox-key-scan-refused", reason="too-large", file=os.path.basename(p), bytes=st.st_size, cap=MAC_SCAN_HARD_CAP)
     else:
         found = _scan_mac(p)
     if len(_MAC_CACHE) >= _MAC_CACHE_MAX:
@@ -295,7 +324,7 @@ def _create_key(path, legacy):
         if e.errno not in LINK_UNSUPPORTED:
             raise                      # anything else (EIO, EACCES, ENOSPC ...) is not "no hard links here": not masked
         # OC-KEY-LINK-FALLBACK-01: fail closed. No copy-then-rename fallback (that would lose the atomic, never-half-written publish), no key, no marker.
-        _owner._say("inbox-key-create-failed", reason="link-unsupported", errno=errno.errorcode.get(e.errno, str(e.errno)))
+        _emit("inbox-key-create-failed", reason="link-unsupported", errno=errno.errorcode.get(e.errno, str(e.errno)))
         raise InboxKeyError("this filesystem does not support hard links (or a protected directory refused one), which inbox key creation needs (" + errno.errorcode.get(e.errno, str(e.errno))
                             + f" in {Path(path).parent}); put OSS_HOME on a local filesystem") from None
     finally:
@@ -335,7 +364,7 @@ def log_refused(key_path, reason="lost"):
     if now - _REFUSED_AT.get(key_path, -1e18) >= REFUSE_LOG_EVERY:
         _REFUSED_AT[key_path] = now
         agent = _agent_of(key_path)
-        _owner._say("inbox-key-recreate-refused", agent=agent, recover=f"oss recover-key --agent {agent} --yes", **({} if reason == "lost" else {"why": reason}))
+        _emit("inbox-key-recreate-refused", agent=agent, recover=f"oss recover-key --agent {agent} --yes", **({} if reason == "lost" else {"why": reason}))
 
 
 def inbox_key_preflight(inbox, pull_inbox=None):
@@ -357,11 +386,11 @@ def _create_new(path, inbox, pull, lost):
             log_refused(path, why)
             raise InboxKeyLost(lost_text(path, why), why)
         made = _create_key(path, {})
-        _owner._say("inbox-key-recreated", agent=_agent_of(inbox))
+        _emit("inbox-key-recreated", agent=_agent_of(inbox))
         return made
     legacy = {}
     for role, p in (("inbox", inbox), ("pull", pull)):
-        slot = _owner.legacy_slot(p)
+        slot = _legacy_slot_hook(p)
         if slot:
             legacy[role] = slot
     return _create_key(path, legacy)
@@ -387,7 +416,7 @@ def recover_inbox_key(inbox, pull_inbox=None):
     if not made:
         raise InboxKeyError("inbox key could not be created")
     sizes = _sizes(inbox, pull)
-    _owner._say("inbox-key-recovered", agent=_agent_of(inbox), inbox_bytes=sizes["inbox"], pull_bytes=sizes["pull"])
+    _emit("inbox-key-recovered", agent=_agent_of(inbox), inbox_bytes=sizes["inbox"], pull_bytes=sizes["pull"])
     return {**made, "sizes": sizes}
 
 
