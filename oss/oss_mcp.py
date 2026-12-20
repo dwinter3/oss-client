@@ -97,6 +97,12 @@ class Verifier:
         if kind == "absent":
             if required:
                 raise InboxKeyError("inbox key is missing; re-run `oss join --agent " + (os.environ.get("AB_AGENT") or "NAME") + "`") from None
+            # SEC-INBOX-READPATH-NOMARKER-02: signing is not required here, but a signed record in either inbox file proves a key existed. Then "no key" is
+            # not "legacy": whoever deleted the key and both markers could have appended lines. Refuse exactly like a lost key (nothing delivered,
+            # one rate-limited inbox-key-recreate-refused line naming `oss recover-key`). An unsigned-only history is still delivered. The scan is cached.
+            if _sig._carries_mac(inbox) or _sig._carries_mac(_sig._pull_beside(inbox)):
+                _sig.log_refused(path)
+                raise _sig.InboxKeyLost(_sig.lost_text(path))
             return None
         if kind == "unreadable":
             raise InboxKeyError(f"inbox key unreadable: {payload}") from None

@@ -136,7 +136,6 @@ def _pull_beside(inbox):
     return (p[:-len(".jsonl")] if p.endswith(".jsonl") else p) + ".pull.jsonl"
 
 
-_MAC_SCAN_MAX = 16 * 1024 * 1024
 _REFUSED_AT = {}                 # key path -> clock time of the last inbox-key-recreate-refused line
 REFUSE_LOG_EVERY = 60.0
 _CLOCK = time.monotonic          # a test replaces this
@@ -152,24 +151,75 @@ def _nonempty(*paths):
     return False
 
 
-def _carries_mac(path):
-    """True when one of the first 16 MiB of path is a JSON object with a "mac" field: a signed record proves a key existed. Never raises."""
+_MAC_LINE_MAX = 262144           # a line longer than this is not parsed (inbox_sig.MAX_RECORD_BYTES: every reader rejects such a line anyway)
+_MAC_CHUNK = 1024 * 1024
+MAC_SCAN_HARD_CAP = 256 * 1024 * 1024   # a keyless, markerless inbox file larger than this is not scanned: it is treated as ambiguous (refused)
+_MAC_SCAN_MAX = MAC_SCAN_HARD_CAP   # the old name (inbox_sig re-exports it): files up to this size are scanned whole
+_MAC_CACHE = {}                  # (abs path, inode, size, mtime_ns) -> bool; small, cleared when it grows
+_MAC_CACHE_MAX = 256
+
+
+def _scan_mac(path):
+    """The uncached scan: True when a whole line anywhere in the file is a JSON object with a TOP-LEVEL "mac" key. The WHOLE file is read (a signed line can sit
+    anywhere: after a legacy prefix, or before more unsigned lines), in 1 MiB chunks and in linear time: each chunk is split into lines once, the unterminated
+    rest is carried to the next chunk. Only a line containing the bytes "mac" is parsed, and a line over _MAC_LINE_MAX bytes is skipped unparsed. Never raises."""
+    discard = False                      # inside an oversize line: drop everything up to its newline
+    carry = b""
     try:
-        with open(os.path.expanduser(str(path)), "rb") as fh:
-            data = fh.read(_MAC_SCAN_MAX)
+        with open(path, "rb") as fh:
+            while True:
+                chunk = fh.read(_MAC_CHUNK)
+                if not chunk:
+                    break
+                lines = (carry + chunk).split(b"\n")
+                carry = lines.pop()
+                if discard:
+                    if lines:                                  # a newline arrived: the first piece ends the oversize line
+                        lines, discard = lines[1:], False
+                    else:
+                        carry = b""                            # still inside it
+                for line in lines:
+                    if _line_has_mac(line):
+                        return True
+                if len(carry) > _MAC_LINE_MAX:
+                    carry, discard = b"", True
     except OSError:
         return False
-    if b'"mac"' not in data:
+    return not discard and bool(carry) and _line_has_mac(carry)
+
+
+def _line_has_mac(line):
+    if len(line) > _MAC_LINE_MAX or b"mac" not in line:
         return False
-    for line in data.split(b"\n"):
-        if b'"mac"' in line:
-            try:
-                rec = json.loads(line)
-            except ValueError:
-                continue
-            if isinstance(rec, dict) and "mac" in rec:
-                return True
-    return False
+    try:
+        rec = json.loads(line)
+    except ValueError:
+        return False
+    return isinstance(rec, dict) and "mac" in rec
+
+
+def _carries_mac(path):
+    """True when the inbox file at path holds a line that is a JSON object with a top-level "mac" key (a signed record proves a key existed), or when the file
+    is larger than MAC_SCAN_HARD_CAP (it cannot be checked, so it is ambiguous: logged once as `inbox-key-scan-refused`, reason too-large). The answer is
+    cached per (path, inode, size, mtime), so a poll loop or has() does not rescan an unchanged file. Never raises."""
+    p = os.path.abspath(os.path.expanduser(str(path)))
+    try:
+        st = os.stat(p)
+    except OSError:
+        return False
+    key = (p, st.st_ino, st.st_size, st.st_mtime_ns)
+    hit = _MAC_CACHE.get(key)
+    if hit is not None:
+        return hit
+    if st.st_size > MAC_SCAN_HARD_CAP:
+        found = True
+        _owner._say("inbox-key-scan-refused", reason="too-large", file=os.path.basename(p), bytes=st.st_size, cap=MAC_SCAN_HARD_CAP)
+    else:
+        found = _scan_mac(p)
+    if len(_MAC_CACHE) >= _MAC_CACHE_MAX:
+        _MAC_CACHE.clear()
+    _MAC_CACHE[key] = found
+    return found
 
 
 def _agent_of(inbox):
