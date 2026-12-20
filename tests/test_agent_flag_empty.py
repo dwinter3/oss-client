@@ -15,6 +15,7 @@ CASES = {
     "run": ["run", "--harness", "claude"],
     "capture": ["capture", "--harness", "claude", "--out", "/tmp/oss-grm22-out"],
     "hydrate": ["hydrate", "--harness", "claude", "--workspace", "/tmp/oss-grm22-ws"],
+    "recover-key": ["recover-key", "--yes"],   # SEC-INBOX-RECREATE-01
 }
 
 

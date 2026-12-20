@@ -32,6 +32,7 @@ positional arguments:
                   files
     devices       list or retire devices on your account (today only the web
                   console can; this prints where and exits 2)
+    recover-key   recover an agent's inbox key after it was removed
     whoami        show the identity each joined agent runs as (agent name, hub
                   agent id, tenant); never a token
     who           who is online (today only the web console can say; this
@@ -57,6 +58,7 @@ Common options (run `oss <command> --help` for all of them):
   status  [--json | --compact]
   uninstall [--dry-run] [--yes] [--keep-agents] [--purge]
   devices [retire ID] [--self] [--yes]
+  recover-key --agent NAME --yes
   whoami  [--json]
   update  [--from WHEEL] [--tag TAG] [--rollback] [--pin VERSION | --unpin]
   self-install --wheel WHEEL

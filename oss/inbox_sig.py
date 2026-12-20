@@ -22,7 +22,7 @@ class InboxKeyError(Exception):
 
 class InboxKeyLost(InboxKeyError):
     """SEC-INBOX-RECREATE-01: the key existed before (its marker, or a signed record, proves it) and is gone. Nothing is delivered and no key is made
-    on its own: the lines in the inbox cannot be told from lines an attacker added after deleting the key. `oss inbox recover` is the way back."""
+    on its own: the lines in the inbox cannot be told from lines an attacker added after deleting the key. `oss recover-key` is the way back."""
 
 
 def inbox_key_path(inbox):
@@ -110,7 +110,7 @@ def classify_key(path):
         return "corrupt", None
 
 
-LOST_TEXT = "inbox key was removed and is not re-created on its own; its inbox is not trusted; recover with `oss inbox recover --agent NAME --yes`"
+LOST_TEXT = "inbox key was removed and is not re-created on its own; its inbox is not trusted; recover with `oss recover-key --agent NAME --yes`"
 
 
 def read_inbox_key(path):
@@ -397,15 +397,23 @@ def _create_key(path, legacy):
     key = secrets.token_bytes(32)
     body = json.dumps({"v": KEY_VERSION, "key": key.hex(), "created": time.time(), "legacy": legacy}).encode()
     Path(path).parent.mkdir(parents=True, mode=0o700, exist_ok=True)
-    try:
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-    except FileExistsError:
-        return read_inbox_key(path)   # another writer won the race
+    # The complete file appears under its name in one step (link fails if the name exists), so a loser of the race never reads a half-written key.
+    tmp = f"{path}.{os.getpid()}.{os.urandom(4).hex()}.tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     try:
         os.write(fd, body)
         os.fsync(fd)
     finally:
         os.close(fd)
+    try:
+        os.link(tmp, path)
+    except FileExistsError:
+        return read_inbox_key(path)   # another writer won the race
+    finally:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
     _write_marker(path)
     return {"key": key, "legacy": legacy}
 
@@ -420,7 +428,7 @@ def ensure_inbox_key(inbox, pull_inbox=None):
     RE-creation (SEC-INBOX-RECREATE-01): evidence that a key existed before is the `<inbox>.keyed` marker, or any record carrying a "mac" in the inbox
     or pull inbox. With a nonempty inbox or pull inbox that is a LOST key: whoever deleted it could have appended lines, and recording the current files
     as legacy would trust them. So no key is made, no legacy is recorded, the files are not touched, and InboxKeyLost is raised (one rate-limited
-    `inbox-key-recreate-refused` line). `oss inbox recover` is the explicit way back. With both files empty a new key with legacy {} is made
+    `inbox-key-recreate-refused` line). `oss recover-key` is the explicit way back. With both files empty a new key with legacy {} is made
     (`inbox-key-recreated`)."""
     path = inbox_key_path(inbox)
     kind, payload = classify_key(path)
@@ -438,7 +446,7 @@ def _create_new(path, inbox, pull, lost):
             now = _CLOCK()
             if now - _REFUSED_AT.get(path, -1e18) >= REFUSE_LOG_EVERY:
                 _REFUSED_AT[path] = now
-                _say("inbox-key-recreate-refused", agent=_agent_of(inbox), recover=f"oss inbox recover --agent {_agent_of(inbox)} --yes")
+                _say("inbox-key-recreate-refused", agent=_agent_of(inbox), recover=f"oss recover-key --agent {_agent_of(inbox)} --yes")
             raise InboxKeyLost(LOST_TEXT)
         made = _create_key(path, {})
         _say("inbox-key-recreated", agent=_agent_of(inbox))

@@ -1,4 +1,4 @@
-"""SEC-INBOX-RECREATE-01: a deleted inbox key is not re-created on top of a nonempty inbox, and the only way back is `oss inbox recover --agent NAME --yes`.
+"""SEC-INBOX-RECREATE-01: a deleted inbox key is not re-created on top of a nonempty inbox, and the only way back is `oss recover-key --agent NAME --yes`.
 
 Lead's rule: refuse automatic key recreation on a nonempty inbox, preserve it untouched, require explicit logged recovery; never silently trust existing lines.
 Evidence that a key existed (what an attacker deleting only the key file cannot remove): the `<inbox>.keyed` marker, and any record with a "mac" in the inbox or
@@ -66,7 +66,7 @@ class Recreate(Base):
         refused = self.events("inbox-key-recreate-refused")
         self.assertEqual(len(refused), 1)
         self.assertEqual(refused[0]["agent"], "a")
-        self.assertIn("oss inbox recover --agent a --yes", refused[0]["recover"])
+        self.assertIn("oss recover-key --agent a --yes", refused[0]["recover"])
         self.assertNotIn("key", " ".join(refused[0]))
 
     def test_the_refusal_line_is_rate_limited(self):
@@ -151,22 +151,26 @@ class Recreate(Base):
         with self.assertRaises(sig.InboxKeyLost):
             b.ensure_inbox_key(self.inbox)
 
-    def test_a_race_between_two_creators_still_resolves_through_o_excl(self):
-        keys, errs = [], []
-        gate = threading.Barrier(8)
+    def test_a_race_between_creators_resolves_through_o_excl_and_nobody_reads_a_half_written_key(self):
+        for round_ in range(15):                      # the loser used to be able to read the winner's file before its bytes were written
+            for f in (self.keyp, self.marker):
+                f.unlink(missing_ok=True)
+            keys, errs = [], []
+            gate = threading.Barrier(8)
 
-        def go():
-            gate.wait()
-            try:
-                keys.append(b.ensure_inbox_key(self.inbox)["key"])
-            except Exception as e:  # noqa: BLE001
-                errs.append(e)
-        ts = [threading.Thread(target=go) for _ in range(8)]
-        [t.start() for t in ts]
-        [t.join() for t in ts]
-        self.assertEqual(errs, [])
-        self.assertEqual(len(set(keys)), 1)
-        self.assertEqual(bytes.fromhex(json.loads(self.keyp.read_text())["key"]), keys[0])
+            def go():
+                gate.wait()
+                try:
+                    keys.append(b.ensure_inbox_key(self.inbox)["key"])
+                except Exception as e:  # noqa: BLE001
+                    errs.append(e)
+            ts = [threading.Thread(target=go) for _ in range(8)]
+            [t.start() for t in ts]
+            [t.join() for t in ts]
+            self.assertEqual(errs, [], round_)
+            self.assertEqual(len(set(keys)), 1, round_)
+            self.assertEqual(bytes.fromhex(json.loads(self.keyp.read_text())["key"]), keys[0])
+            self.assertEqual([p.name for p in self.keyp.parent.iterdir() if p.name.endswith(".tmp")], [])
 
     # ---- explicit recovery
     def test_recover_makes_a_new_key_that_trusts_no_old_line_and_leaves_the_inbox_bytes_alone(self):
@@ -204,7 +208,7 @@ class Recreate(Base):
         self.lose_key()
         with contextlib.redirect_stderr(io.StringIO()) as err, mock.patch("builtins.input", side_effect=AssertionError("prompted")):
             with self.assertRaises(SystemExit) as cm:
-                cli.cmd_inbox(argparse.Namespace(agent="a", yes=False))
+                cli.cmd_recover_key(argparse.Namespace(agent="a", yes=False))
         self.assertEqual(cm.exception.code, 2)
         self.assertIn("--yes", err.getvalue())
         self.assertFalse(self.keyp.exists())
@@ -216,7 +220,7 @@ class Recreate(Base):
             (agents / "a").mkdir(exist_ok=True)
             out = io.StringIO()
             with contextlib.redirect_stdout(out):
-                rc = cli.main(["inbox", "recover", "--agent", "a", "--yes"])
+                rc = cli.main(["recover-key", "--agent", "a", "--yes"])
         self.assertEqual(rc, 0)
         self.assertTrue(self.keyp.exists())
         key_hex = json.loads(self.keyp.read_text())["key"]

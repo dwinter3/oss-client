@@ -13,6 +13,7 @@ commands:
   pull         download and verify a scope from the network store, then write it to...
   uninstall    remove the oss client from this machine
   devices      list or retire devices on your account
+  recover-key  recover an agent's inbox key after it was removed
   whoami       show the identity each joined agent runs as
   who          who is online
   update       install a newer signed release
