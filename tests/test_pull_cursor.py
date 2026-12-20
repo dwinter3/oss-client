@@ -1,4 +1,4 @@
-"""PULL-CURSOR-02: the pull reader's cursor (and the channel pump's) has agent-bridge's rules: '<ino>:<off>:<head_len>:<sha256>', 0600, atomic,
+"""PULL-CURSOR-02: the pull reader's cursor (and the channel pump's) has the hosted service's rules: '<ino>:<off>:<head_len>:<sha256>', 0600, atomic,
 untrusted file resets with legacy off for that role, a replaced file resets and revokes through inbox_sig, the old two-field line still loads, and the
 events carry stable error_codes."""
 import json

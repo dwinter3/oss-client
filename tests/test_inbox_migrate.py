@@ -1,5 +1,5 @@
 """SEC-INBOX-KEY-MIGRATE-02: a two-item legacy slot [inode, size] is upgraded in place, by the key's owner, to [inode, size, digest] at the first
-look. The same behaviour as agent-bridge's legacy_upgrade; upgraded_key.template holds the key file bytes that code produced for legacy.ndjson,
+look. The same behaviour as the hosted service's legacy_upgrade; upgraded_key.template holds the key file bytes that code produced for legacy.ndjson,
 vendored here as bytes (not as code)."""
 import json
 import os

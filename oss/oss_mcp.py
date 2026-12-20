@@ -32,7 +32,7 @@ def write(obj):
         sys.stdout.flush()
 
 
-# PUMP-LOG-CODE-01 (ported from agent-bridge): every line carries level and component, and a WARN or ERROR line a stable error_code, "E_" or
+# PUMP-LOG-CODE-01 (ported from the hosted service): every line carries level and component, and a WARN or ERROR line a stable error_code, "E_" or
 # "W_" plus the event name in capitals. The word rule is the daemon's (fail, error, crash... ERROR; reject, retry, denied... WARN; an `error`
 # field makes it ERROR); a fixed table covers the events whose names carry no such word. Nothing here adds a path, a key or record text.
 _ERR_EV = re.compile(r"fail|error|crash|abort|exception|unhandled|time-?d?-?out|corrupt", re.I)
@@ -114,7 +114,7 @@ def _reject(reason, offset):
     _log("inbox-record-rejected", reason=reason, offset=offset)   # never the key, the text or the id (all attacker-chosen)
 
 
-# ---- cursor (PULL-CURSOR-02; ported as text from agent-bridge mac/bin/oss_mcp.py, MCP-CURSOR-01). One line per file:
+# ---- cursor (PULL-CURSOR-02; ported as text from the hosted service, MCP-CURSOR-01). One line per file:
 # '<inode>:<offset>:<head_len>:<sha256 of the file's first head_len bytes>', 0600, atomic. The old '<inode>:<offset>' still loads (no head check until the next
 # write). A file that is another inode, shorter than the offset, or has different first bytes under the same inode (truncate and refill; a reused inode
 # number) is not the file this cursor was for: restart at 0 and revoke that role's legacy allowance. A cursor that is a symlink, foreign, loose, or corrupt
