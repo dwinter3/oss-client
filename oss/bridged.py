@@ -39,7 +39,7 @@ POLICY_TTL_S = 30     # peer grants are re-read at most this often, and on every
 # REPLY-GRANT-01f: the hub accepts at most 3 distinct replies to one peer parent and refuses the next with 409 {"error": <this text>, "code": "E_CONFLICT"}.
 # It is final (a retry of an ACCEPTED reply is answered 202), so it is rejected at once and never retried.
 REPLY_LIMIT_TEXT = "reply limit reached for this message"
-REPLY_LIMIT_REASON = "reply refused by the hub: " + REPLY_LIMIT_TEXT + " (E_CONFLICT); the parent already has 3 accepted replies"
+REPLY_LIMIT_REASON = "reply refused by the hub: " + REPLY_LIMIT_TEXT + " (E_CONFLICT); the parent has reached the hub's reply limit"
 PEER_MAX_TRIES = 20   # transient 403s (sender presence) before a peer message is classified as denied
 PEER_OFFLINE_S = 900  # ...and only after the sender has looked offline for this long (presence lags restarts)
 PRESENCE_TICK_S = 15  # re-check harness availability this often; heartbeat at once when it changes
