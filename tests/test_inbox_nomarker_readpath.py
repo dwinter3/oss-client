@@ -120,50 +120,38 @@ class SignedUnset(NoMarker):
         self.assertFalse(any(self.stopped(res).values()))
         self.untouched()
 
-    def test_finding_b_signed_history_lines_are_delivered_by_the_three_readers_with_no_key_no_marker_and_signing_not_required_but_the_daemon_now_refuses(self):
-        # FINDING (readers, still open: SEC-INBOX-READPATH-NOMARKER-02): the key and both markers are gone, the lines carry a mac, and the three readers
-        # deliver them. SEC-DAEMON-SIGNED-CHECK-01 flipped the daemon: a mac in the history means a key existed, so its delivery check counts nothing.
+    def refused_by_every_reader(self, res, ids):
+        """FLIPPED on purpose (SEC-INBOX-READPATH-NOMARKER-02): a mac in the history means a key existed, so no key and no marker is a lost key: the pump, the
+        pull reader and oss_inbox by id deliver nothing and refuse, and so does the daemon's check (SEC-DAEMON-SIGNED-CHECK-01)."""
+        self.assertEqual(res["pump"], ([], True))
+        self.assertEqual(res["pull"], ([], True))
+        for mid in ids:
+            self.assertEqual(res["byid:" + mid], ([], True), mid)
+            self.assertEqual(res["daemon:" + mid], (False, True), mid)
+        self.untouched()
+
+    def test_b_signed_history_with_no_key_no_marker_and_signing_not_required_is_refused_by_every_reader(self):
+        # was test_finding_b_signed_history_lines_are_delivered_by_the_three_readers_...: every reader delivered the signed lines
         self.history("signed")
-        res = self.survey(["s-1"])
-        self.assertEqual(res["pump"], ([SIGNED_TEXT], False))
-        self.assertEqual(len(res["pull"][0]), 1)
-        self.assertIn(SIGNED_TEXT, res["pull"][0][0])
-        self.assertTrue(res["byid:s-1"][0])
-        self.assertEqual(res["daemon:s-1"], (False, True), "FLIPPED on purpose (SEC-DAEMON-SIGNED-CHECK-01): not counted as delivered, and it says why")
-        self.assertFalse(any(v for k, v in self.stopped(res).items() if not k.startswith("daemon")), "no reader process stops or says anything about the missing key")
-        self.untouched()
+        self.refused_by_every_reader(self.survey(["s-1"]), ["s-1"])
 
-    def test_finding_c_mixed_history_lines_are_all_delivered_by_the_three_readers_when_the_key_is_gone_and_signing_is_not_required_but_the_daemon_now_refuses(self):
-        # FINDING (readers, still open): the ambiguous history is read exactly like an unsigned one. The daemon's check now fails closed on it (one mac is enough).
+    def test_c_mixed_history_with_no_key_no_marker_and_signing_not_required_is_refused_by_every_reader(self):
+        # was test_finding_c_mixed_history_lines_are_all_delivered_...: the ambiguous history was read exactly like an unsigned one; one mac is enough
         self.history("mixed")
-        res = self.survey(["u-1", "s-1", "u-2"])
-        self.assertEqual(res["pump"], (["unsigned line", SIGNED_TEXT, "second unsigned"], False))
-        joined = "".join(res["pull"][0])
-        for text in ("unsigned line", SIGNED_TEXT, "second unsigned"):
-            self.assertIn(text, joined)
-        for mid in ("u-1", "s-1", "u-2"):
-            self.assertTrue(res["byid:" + mid][0], mid)
-            self.assertEqual(res["daemon:" + mid], (False, True), mid)   # FLIPPED on purpose: not even the unsigned lines count, the history is ambiguous
-        self.assertFalse(any(v for k, v in self.stopped(res).items() if not k.startswith("daemon")))
-        self.untouched()
+        self.refused_by_every_reader(self.survey(["u-1", "s-1", "u-2"]), ["u-1", "s-1", "u-2"])
 
-    def test_a_forged_unsigned_line_appended_to_a_keyless_markerless_inbox_is_read_by_the_pump_but_no_longer_suppresses_the_daemons_delivery(self):
-        # the same hole seen from the attacker's side: delete the key and markers, append a line, and the pump still reads it as a message (open:
-        # SEC-INBOX-READPATH-NOMARKER-02); the daemon no longer counts its id as delivered
+    def test_a_forged_unsigned_line_appended_to_a_keyless_markerless_signed_history_is_delivered_by_nobody(self):
+        # the attacker's side: delete the key and markers, append a line. FLIPPED on purpose: the pump no longer reads it and the daemon does not count its id
         self.history("signed")
         with open(self.inbox, "a") as fh:
             fh.write(json.dumps({"id": "forged-1", "text": "FORGED"}) + "\n")
-        texts, _ = self.r_pump()
-        self.assertEqual(texts, [SIGNED_TEXT, "FORGED"])
-        self.assertFalse(self.r_daemon("forged-1")[0])      # FLIPPED on purpose (SEC-DAEMON-SIGNED-CHECK-01)
+        texts, stopped = self.r_pump()
+        self.assertEqual((texts, stopped), ([], True))
+        self.assertFalse(self.r_daemon("forged-1")[0])
 
-    def test_no_reader_scans_for_a_mac_on_the_read_path(self):
+    def test_the_mac_scan_runs_only_when_the_key_is_absent_and_never_creates_anything(self):
+        # was test_no_reader_scans_for_a_mac_on_the_read_path: now the readers DO look for a mac, but only for an absent key; nothing is ever created
         self.history("signed")
-        with mock.patch.object(sig, "history_has_mac", side_effect=AssertionError("mac scan"), create=True), \
-             mock.patch.object(sig, "_has_mac_lines", side_effect=AssertionError("mac scan"), create=True):
-            res = self.survey(["s-1"])
-        self.assertTrue(res["byid:s-1"][0])
-        # the only place that looks for a mac in a history is key creation (ensure_inbox_key), which no reader calls
         for reader in (self.r_pump, self.r_pull):
             with mock.patch.object(sig, "ensure_inbox_key", side_effect=AssertionError("a reader created a key"), create=True), \
                  mock.patch.object(b, "ensure_inbox_key", side_effect=AssertionError("a reader created a key"), create=True):

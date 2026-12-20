@@ -152,24 +152,85 @@ def _nonempty(*paths):
     return False
 
 
-def _carries_mac(path):
-    """True when one of the first 16 MiB of path is a JSON object with a "mac" field: a signed record proves a key existed. Never raises."""
+_MAC_LINE_MAX = 262144           # a line longer than this is not parsed (inbox_sig.MAX_RECORD_BYTES: every reader rejects such a line anyway)
+_MAC_CHUNK = 1024 * 1024
+_MAC_CACHE = {}                  # (abs path, inode, size, mtime_ns) -> bool; small, cleared when it grows
+_MAC_CACHE_MAX = 256
+
+
+def _scan_mac(path, size):
+    """The uncached scan: True when a whole line in the first or the last _MAC_SCAN_MAX bytes of the file is a JSON object with a TOP-LEVEL "mac" key.
+    The head catches a signed history; the tail catches signed lines appended after a legacy prefix longer than the head window (SEC-INBOX-READPATH-NOMARKER-02).
+    A file up to twice the window is read whole. A tail window that starts inside a line skips that partial line. Streamed in 1 MiB chunks; a line over
+    _MAC_LINE_MAX bytes is skipped unparsed, and only a line containing the bytes "mac" is parsed. Never raises."""
+    windows = [(0, size)] if size <= 2 * _MAC_SCAN_MAX else [(0, _MAC_SCAN_MAX), (size - _MAC_SCAN_MAX, size)]
     try:
-        with open(os.path.expanduser(str(path)), "rb") as fh:
-            data = fh.read(_MAC_SCAN_MAX)
+        with open(path, "rb") as fh:
+            for start, end in windows:
+                if _window_has_mac(fh, start, end):
+                    return True
     except OSError:
         return False
-    if b'"mac"' not in data:
-        return False
-    for line in data.split(b"\n"):
-        if b'"mac"' in line:
-            try:
-                rec = json.loads(line)
-            except ValueError:
-                continue
-            if isinstance(rec, dict) and "mac" in rec:
-                return True
     return False
+
+
+def _window_has_mac(fh, start, end):
+    discard = False                      # True while inside a line that must not be parsed (the partial line a window starts in, or an oversize one)
+    if start > 0:
+        fh.seek(start - 1)
+        discard = fh.read(1) != b"\n"
+    else:
+        fh.seek(0)
+    pos, carry = start, b""
+    while pos < end:
+        chunk = fh.read(min(_MAC_CHUNK, end - pos))
+        if not chunk:
+            break
+        pos += len(chunk)
+        data = carry + chunk
+        while True:
+            i = data.find(b"\n")
+            if i < 0:
+                break
+            line, data = data[:i], data[i + 1:]
+            if discard:
+                discard = False
+            elif _line_has_mac(line):
+                return True
+        if discard or len(data) > _MAC_LINE_MAX:
+            discard, data = True, b""
+        carry = data
+    return bool(carry) and not discard and _line_has_mac(carry)
+
+
+def _line_has_mac(line):
+    if len(line) > _MAC_LINE_MAX or b"mac" not in line:
+        return False
+    try:
+        rec = json.loads(line)
+    except ValueError:
+        return False
+    return isinstance(rec, dict) and "mac" in rec
+
+
+def _carries_mac(path):
+    """True when the inbox file at path holds a line that is a JSON object with a top-level "mac" key: a signed record proves a key existed.
+    Looks at the head and the tail (see _scan_mac) and caches the answer per (path, inode, size, mtime), so a poll loop or has() does not rescan an
+    unchanged file. Never raises."""
+    p = os.path.abspath(os.path.expanduser(str(path)))
+    try:
+        st = os.stat(p)
+    except OSError:
+        return False
+    key = (p, st.st_ino, st.st_size, st.st_mtime_ns)
+    hit = _MAC_CACHE.get(key)
+    if hit is not None:
+        return hit
+    found = _scan_mac(p, st.st_size)
+    if len(_MAC_CACHE) >= _MAC_CACHE_MAX:
+        _MAC_CACHE.clear()
+    _MAC_CACHE[key] = found
+    return found
 
 
 def _agent_of(inbox):
