@@ -306,7 +306,10 @@ def cmd_join(a):
             bound_now = True
             say(f"  bound generation {b['generation']}")
         if spec.get("inbox_signed"):
-            bridged.ensure_inbox_key(ctx.inbox)   # SEC-INBOX-HMAC: owner-only key beside the inbox; the daemon signs, readers verify
+            try:
+                bridged.ensure_inbox_key(ctx.inbox)   # SEC-INBOX-HMAC: owner-only key beside the inbox; the daemon signs, readers verify
+            except bridged.InboxKeyError as e:       # a lost key (no preflight caught it) or a filesystem without hard links
+                die(1, f"oss join: {e}. The agent was bound but its inbox key was not made; fix this and run `oss join` again.")
             say("  inbox key: set (records are signed)")
         bridged.ensure_pin(cfg_path, name, adir / "pin")   # SEC-AGENT-PIN: hash in the daemon's ledger, pin in this agent's own config
         say("  identity pin: set (only this agent's harness config carries it)")
