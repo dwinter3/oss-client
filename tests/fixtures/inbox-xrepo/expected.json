@@ -1,0 +1,23 @@
+{
+  "label": "oss-inbox-v1",
+  "agent": "xrepo-agent",
+  "macs": [
+    "3cdd764a2394ebed91ab8e862024ea212e0a4050b7e215dde6d364d944251b6e",
+    "ac5dc317d9bebfca6a4aa55937c661539c68640a6257a932625071959affe0ab",
+    "550a691d11572b5d7a2124e3b206aea739219b6162acb727047b7b982b535b6c",
+    "46ffaa8f4752bee75d7ba710ad927ff01d2d25f1baf0b58deb412d0b2a14111e",
+    "e40ef996f0d552e1c050cea08e097ba6882711807a26114625bd5c0a8f7b3a10"
+  ],
+  "legacy_size": 311,
+  "legacy_ends": [
+    102,
+    207,
+    311
+  ],
+  "legacy_digests": {
+    "102": "e6a278c9824c25d4b624869fb361f29e49b5cda668f203ee8a8f6f6b47252cea",
+    "207": "03c5853a503a4476d7e605547cbc1219ecd24546e81006fdd822b239f3a4e6bf",
+    "311": "a7f2934d530ae8de5c8b2ce20a7367e2a0c1d09b3264e46062b634140f95ca0a"
+  },
+  "empty_digest": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+}

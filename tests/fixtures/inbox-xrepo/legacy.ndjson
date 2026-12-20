@@ -1,0 +1,3 @@
+{"id": "l0000001", "from": "old-peer", "to": "xrepo-agent", "text": "legacy one", "at": 1700000000.0}
+{"id": "l0000002", "from": "old-peer", "to": "xrepo-agent", "text": "legacy two é", "at": 1700000001.0}
+{"id": "l0000003", "from": "old-peer", "to": "xrepo-agent", "text": "legacy three", "at": 1700000002.0}
