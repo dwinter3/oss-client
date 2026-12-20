@@ -1,10 +1,10 @@
-# inbox-xrepo: vendored from agent-bridge
+# inbox-xrepo: vendored from the hosted service repo
 
-A copy of agent-bridge's `tests/fixtures/inbox-xrepo/`, so oss-client's own inbox readers are held to the same MACs and digests that agent-bridge's readers accept (agent-bridge #414). Nothing here is a real key, token or record: the key is SYNTHETIC (bytes 100..131).
+A copy of the hosted service's `tests/fixtures/inbox-xrepo/`, so oss-client's own inbox readers are held to the same MACs and digests that the hosted service's readers accept (hosted-service #414). Nothing here is a real key, token or record: the key is SYNTHETIC (bytes 100..131).
 
 ## Provenance
 
-- source repo: `agent-bridge`, directory `tests/fixtures/inbox-xrepo/`
+- source repo: the hosted service repo, directory `tests/fixtures/inbox-xrepo/`
 - source commit: `b83dd76` (main, after #414)
 - those files were generated with this repo's `oss/inbox_sig.py` at commit `e0d5493402d5a0c17b8cc23e40aea2875b1e6080` (`inbox_mac`, `digest_prefix`)
 
@@ -16,11 +16,11 @@ A copy of agent-bridge's `tests/fixtures/inbox-xrepo/`, so oss-client's own inbo
 | `expected.json` | `bd8ae3db8287028b2a6a98d1c253f425634982d3421fd57c396d03a121660add` |
 | `gen.py` | `627fadaef2a74317dcc5d7e0476b30087e34a3cbd673c56595f64eab61142f85` |
 
-`gen.py` is **reference only**: it is agent-bridge's generator, kept so the data can be traced. Nothing runs it here. It is also in the table, so a changed copy is caught.
+`gen.py` is **reference only**: it is the hosted service's generator, kept so the data can be traced. Nothing runs it here. It is also in the table, so a changed copy is caught.
 
 ## Drift guard
 
-`tests/test_inbox_xrepo.py` fails if any file above no longer matches its sha256. If agent-bridge changes these files on purpose, **re-vendor from agent-bridge**: copy the directory from its main, update the commit and the table here, and check that both repos' readers still accept every MAC. Do not edit a vendored file by hand, and do not regenerate it from this side alone.
+`tests/test_inbox_xrepo.py` fails if any file above no longer matches its sha256. If the hosted service repo changes these files on purpose, **re-vendor from the hosted service repo**: copy the directory from its main, update the commit and the table here, and check that both repos' readers still accept every MAC. Do not edit a vendored file by hand, and do not regenerate it from this side alone.
 
 ## What reads them
 

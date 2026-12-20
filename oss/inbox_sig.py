@@ -105,7 +105,7 @@ def inbox_rec_ok(key, rec, expect_to=None):
 
 
 # SEC-INBOX-SIZECAP-01: the longest inbox line (record JSON, without its newline) any reader will look at. One constant, shared by every reader.
-# Derivation from the hub's own limit (agent-bridge cloud/aws/lambda/handler.ts MAX_CHARS = 16000, counted by cleanText in code points):
+# Derivation from the hub's own limit (the hosted service message handler, MAX_CHARS = 16000, counted by cleanText in code points):
 #   message text   16000 code points x 6 bytes   = 96,000   (worst case after the pump's json.dumps(ensure_ascii=False): a control character
 #                                                             becomes \u00XX, 6 bytes; an astral character is 4 UTF-8 bytes; quote and backslash 2)
 #   vision block   4 images (ATT_MAX) x 1500 tokens (cloud/vision/describe.py maxTokens) x 6 bytes = 36,000   (the hub appends this to the text
