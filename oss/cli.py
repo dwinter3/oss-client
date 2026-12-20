@@ -865,6 +865,10 @@ def cmd_capture(a):
     return 0
 
 
+_HYDRATE_LAYOUT = ("Expected layout under --in: <scope>/<harness>/<type>/<yyyy>/<id>.json.enc, as written by `oss capture --out DIR`, "
+                   "with <type> memory.fact or convention.")
+
+
 def cmd_hydrate(a):
     from .sync import hydrate
     from .sync import envelope as envelope_mod
@@ -888,12 +892,15 @@ def cmd_hydrate(a):
         err(f"oss: {e}")
         return 2
     except hydrate.EmptyCaptureError as e:
-        err(f"oss: {e}")
+        err(f"oss: {e}\n  {_HYDRATE_LAYOUT} Nothing was written.")
         return 1
     except NotImplementedError as e:
         die(2, f"oss: {e}")
     except ValueError as e:
         die(2, f"oss: {e}")
+    if not s["used"]:   # GRM-140: input exists but no usable record: a likely wrong --in, said out loud (exit stays 0: the run is valid, only empty)
+        err(f"oss: warning: 0 records were used from {a.indir}. {_HYDRATE_LAYOUT} "
+            f"Records captured from the same harness are skipped unless --include-own; objects that cannot be read are ignored.")
     say(f"oss hydrate ({a.harness}) -> {_pretty(s['file'])}: {'written' if s['changed'] else 'unchanged'}; "
         f"{s['used']} record(s) used, {s['skipped_same_harness']} skipped (same harness), {s['truncated']} truncated")
     return 0

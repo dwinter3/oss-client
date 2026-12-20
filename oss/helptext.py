@@ -39,7 +39,7 @@ UPDATE_HELP = ("install a newer signed release (checksum and attestation checked
                "--rollback returns to the previous version")
 SELF_INSTALL_HELP = "first install from a downloaded wheel into the managed venv"
 SELF_INSTALL_DESCRIPTION = ("Install a downloaded oss_client wheel into a versioned, uv-managed virtual environment under OSS_HOME, then flip the stable "
-                            "oss and oss-shim symlinks to it. Use this for the first install from a downloaded wheel; use `oss update` for later upgrades.")
+                            "oss and oss-shim symlinks to it. Use this for the first install from a downloaded wheel; use `oss update` for later upgrades, and `oss update --pin VERSION` to hold at one version.")
 COMMON_OPTIONS = ("Common options (run `oss <command> --help` for all of them):\n"
                   "  join    --harness H --agent NAME [--scope S] [--workspace DIR] [--daemon-config FILE] [--dry-run]\n"
                   "  leave   --agent NAME [--keep-binding]   (or --all [--yes] for every agent)\n"
