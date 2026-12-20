@@ -199,7 +199,9 @@ def agent_command_hint(raw, cmd_idx):
             f"for example `{JOIN_EXAMPLE}`")
     if not name:
         return base + ". Run 'oss join --help' for options."
-    tail = f" The name is the --agent value: `oss join --agent {name}`."
-    if not NAME_RE.match(name):
-        tail += " That token is not an agent name: 2-48 chars of a-z 0-9 _ -, starting with a letter or digit."
+    if NAME_RE.match(name):
+        tail = f" The name is the --agent value: `oss join --agent {name}`."
+    else:   # GRM-170: a token that is not a name could be anything typed after the command (a message body): never echo it
+        tail = (" `oss join --agent NAME` takes the name. That token is not an agent name: "
+                "2-48 chars of a-z 0-9 _ -, starting with a letter or digit.")
     return base + "." + tail + " Run 'oss join --help' for options."

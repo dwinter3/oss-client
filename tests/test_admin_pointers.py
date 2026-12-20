@@ -58,7 +58,7 @@ class AdminAndApprovePointerTests(unittest.TestCase):
     def test_oss_agent_add_points_at_join_agent(self):
         rc, out, err = self.invoke("agent", "add", "日本語")
         self.assertEqual((rc, out), (2, ""))
-        self.assertIn("oss join --agent 日本語", err)
+        self.assertNotIn("日本語", err)                                   # GRM-170: a token that is not a name is not echoed
         self.assertIn("not an agent name", err)
         self.assertIn("a-z 0-9 _ -", err)
         self.assertIn(HINT, err)

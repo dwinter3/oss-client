@@ -1190,6 +1190,8 @@ class _TopParser(argparse.ArgumentParser):
 
 ADD_AGENT_HINT = "to add an agent, use: oss join --harness H --agent NAME (try --dry-run first)"
 # Words someone types to add an agent. Only a hint, never a command. `agent` and the join words are handled in main() as before.
+# GRM-170: words a newcomer tries for messaging; they point at `oss help messaging` instead of the generic unknown-command line.
+MESSAGING_WORDS = frozenset(("send", "message", "messages", "mail", "inbox", "chat", "msg", "dm", "reply", "read", "search"))
 _ADD_AGENT_WORDS = frozenset(("add-agent", "agent-add", "addagent", "agentadd", "new-agent", "agent-new", "create-agent",
                               "agent-create", "register-agent", "join-agent", "agents-add"))
 # One short, copy-pasteable example per command, shown after a usage error. A command with none gets only the --help pointer.
@@ -1485,12 +1487,17 @@ def main(argv=None):
         if top_bad:
             p.error(_flag_error_msg(p, top_bad, sub_choices=sub.choices, raw=raw))
         if cmd_idx is not None and raw[cmd_idx] not in sub.choices:
-            bad_cmd = raw[cmd_idx]
+            # GRM-170: only the command token is ever named. One argument holding the whole line ("send bob hi", a quoted or pasted command) is cut at
+            # its first word, so a message body typed after the command is never echoed.
+            bad_cmd = (raw[cmd_idx].split() or [raw[cmd_idx]])[0][:48]
             key = bad_cmd.strip().lower()
             if key == "admin":
                 p.error(_ADMIN_POINTER)
             if key == "approve":
                 p.error(_APPROVE_POINTER)
+            if key in MESSAGING_WORDS:
+                p.error(f"unknown command {bad_cmd!r}. Messaging is not an `oss` command: it happens inside your agent session (the OSS tools your agent has) "
+                        "or in the web console. Run `oss help messaging` for where each job lives.")
             if key == "agent":
                 p.error(_agent_command_hint(raw, cmd_idx) + f" {ADD_AGENT_HINT[0].upper()}{ADD_AGENT_HINT[1:]}.")
             if key in _ADD_AGENT_WORDS and key not in sub.choices:
