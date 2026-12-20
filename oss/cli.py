@@ -1222,6 +1222,9 @@ class _SubParser(argparse.ArgumentParser):
         if _HARNESS_ERR_RE.search(message) and "Run 'oss" not in message:   # a bad --harness: keep its text (it already has a did-you-mean when one is close)
             message += _usage_tail(cmd)
         if message.startswith("the following arguments are required") and "Run 'oss" not in message:   # GRM-43: argparse's text first, then the pointer and example
+            hint = self._harness_hint(message)
+            if hint:
+                err(hint)                  # GRM-168: one line before the usage error; the error itself, its exit code 2 and its example are unchanged
             message += "." + _usage_tail(cmd)
         if m and "Run 'oss" not in message:
             bad = m.group(1)
@@ -1232,6 +1235,22 @@ class _SubParser(argparse.ArgumentParser):
                 message += f". Did you mean {pick!r}?"
             message += _usage_tail(cmd)
         super().error(message)
+
+
+    def _harness_hint(self, message):
+        """GRM-168: `oss capture claude`: --harness is missing and the first word after the command is one of its choices, so say it was not taken as the harness."""
+        if "--harness" not in message.split(": ", 1)[-1].split(", "):
+            return None
+        choices = next((a.choices for a in self._actions if "--harness" in a.option_strings), None)
+        if not choices:
+            return None
+        raw = getattr(self, "_raw", [])
+        cmd = (self.prog or "").split()[-1]
+        after = raw[raw.index(cmd) + 1:] if cmd in raw else []
+        stray = next((t for t in after if not t.startswith("-")), None) if after and not after[0].startswith("-") else None
+        if stray is not None and stray.casefold() in {str(c).casefold() for c in choices}:
+            return f"oss {cmd}: {stray!r} is not an option; did you mean --harness {stray.casefold()}?"
+        return None
 
 
 class _JoinParser(_SubParser):
@@ -1443,6 +1462,8 @@ def main(argv=None):
     si.set_defaults(fn=cmd_self_install)
     raw = list(sys.argv[1:] if argv is None else argv)
     j._raw = raw
+    for _sp in sub.choices.values():
+        _sp._raw = raw         # GRM-168: a sub-parser can see its own argv to say what a stray word was taken for
     bad_dash = _unicode_dash_flags(raw)
     if bad_dash:   # before the command lookup: a token starting with a long dash would otherwise be taken for the command
         tok, fixed = bad_dash
