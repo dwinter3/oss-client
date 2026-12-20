@@ -99,18 +99,24 @@ class Scan(NoMarker):
             self.mcp.Verifier.load(str(self.inbox), "inbox")
         self.assertEqual(self.r_daemon("u-1"), (False, True))
 
-    def test_the_scan_is_linear_short_lines_cost_one_pass(self):
-        # QA measured 7.9 s for 20 MiB of short lines when the chunk was re-sliced on every line. Deterministic: every line is looked at once, never re-copied
+    def test_the_scan_looks_at_every_line_once(self):
+        with open(self.inbox, "wb") as fh:
+            fh.write((b'{"id":"a","text":"x"}\n') * (2 * MIB // 22))
+        lines = self.inbox.stat().st_size // 22
+        with mock.patch.object(kf, "_line_has_mac", wraps=kf._line_has_mac) as probe:
+            self.assertFalse(kf._scan_mac(str(self.inbox)))
+        self.assertEqual(probe.call_count, lines, "one look per line, none repeated, none skipped")
+
+    def test_the_scan_is_linear_20_mib_of_short_lines_is_one_pass(self):
+        # QA measured 7.9 s for 20 MiB of short lines when the chunk was re-sliced on every line (about 0.2 s linear). The bound is generous for a loaded CI box
+        # and still far under the quadratic cost.
         with open(self.inbox, "wb") as fh:
             fh.write((b'{"id":"a","text":"x"}\n') * (20 * MIB // 22))
-        lines = self.inbox.stat().st_size // 22
         import time as _t
-        with mock.patch.object(kf, "_line_has_mac", wraps=kf._line_has_mac) as probe:
-            t0 = _t.monotonic()
-            self.assertFalse(kf._scan_mac(str(self.inbox)))
-            took = _t.monotonic() - t0
-        self.assertEqual(probe.call_count, lines, "one look per line")
-        self.assertLess(took, 3.0, "20 MiB of short lines scans in a second or so (the quadratic version took ~8 s)")
+        t0 = _t.monotonic()
+        self.assertFalse(kf._scan_mac(str(self.inbox)))
+        took = _t.monotonic() - t0
+        self.assertLess(took, 2.5, f"took {took:.2f} s")
 
     def test_a_mac_in_the_pull_inbox_only_is_enough(self):
         self.big_signed_history(1, which="pull")
