@@ -1155,7 +1155,11 @@ _EXAMPLES = {
     "join": JOIN_EXAMPLE, "leave": "oss leave --agent my-agent-name", "doctor": "oss doctor", "status": "oss status",
     "whoami": "oss whoami", "run": "oss run claude --agent my-agent-name", "help": "oss help messaging",
     "capture": "oss capture --harness claude --out my-records", "devices": "oss devices list", "update": "oss update --check",
+    "hydrate": "oss hydrate --harness claude --in my-records --workspace my-project", "push": "oss push --scope team_NAME --in my-records",
+    "pull": "oss pull --scope team_NAME --out my-records", "uninstall": "oss uninstall --dry-run", "who": "oss who",
+    "self-install": "oss self-install --wheel ./oss_client-0.1.4-py3-none-any.whl",
 }
+_HARNESS_ERR_RE = re.compile(r"argument [^:]*: (?:unknown|invalid) harness ")
 _CHOICE_RE = re.compile(r"invalid choice: '?(.*?)'? \(choose from (.*)\)\s*$")
 
 
@@ -1172,6 +1176,8 @@ class _SubParser(argparse.ArgumentParser):
     def error(self, message):
         m = _CHOICE_RE.search(message)
         cmd = (self.prog or "oss").split()[-1]
+        if _HARNESS_ERR_RE.search(message) and "Run 'oss" not in message:   # a bad --harness: keep its text (it already has a did-you-mean when one is close)
+            message += _usage_tail(cmd)
         if m and "Run 'oss" not in message:
             bad = m.group(1)
             choices = [c.strip().strip("'\"") for c in m.group(2).split(", ") if c.strip()]
