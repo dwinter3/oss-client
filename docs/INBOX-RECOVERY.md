@@ -69,17 +69,27 @@ It makes a key that trusts **no** existing line and leaves both inbox files as t
 
 **The hard cap.** A keyless, markerless inbox or pull inbox **larger than 256 MiB** (`MAC_SCAN_HARD_CAP`) is not scanned: it cannot be checked, so it is treated as **ambiguous** and refused exactly like a signed history (same "inbox key removed; run `oss recover-key --agent NAME --yes`" text), with one log line `inbox-key-scan-refused` (`reason` `too-large`, the file name, its size and the cap) per file state. A legacy inbox that large without a key is therefore refused until `oss recover-key`: **copy the messages you need out first; `oss recover-key` trusts no old line** (every old line is rejected afterwards).
 
+**Three refusal texts (OC-INBOX-EVIDENCE-TEXT-01).** Every reader (the channel pump, the pull reader, `oss_inbox` list and by id and its tool answer), the daemon's delivery check (`inbox-key-unusable`) and `oss join` name the reason, and all three name the same command. Each is at most 80 characters (the daemon cuts there); NAME is the agent.
+
+| Case | Text |
+|---|---|
+| A key that existed and was deleted (its marker is present) | `inbox key removed; run \`oss recover-key --agent NAME --yes\`` (unchanged) |
+| No key and no marker, but a signed record (a top-level `mac`) is in the inbox or the pull inbox | `signed history but no key; run \`oss recover-key --agent NAME --yes\`` |
+| No key and no marker, and a file over the 256 MiB scan cap (cannot be checked) | `inbox too large to verify; run \`oss recover-key --agent NAME --yes\`` |
+
+If a file is over the cap and another carries a signed record, the "signed history" text is used. The `inbox-key-recreate-refused` event keeps its name and fields; for the two keyless cases it also carries `why` (`signed` or `too-large`). The 60 s rate limit applies per text, so a change of reason is logged at once.
+
 **Recovery** is unchanged and local: `oss recover-key --agent NAME --yes` (copy out any line you need first: every old line is rejected afterwards).
 
 ## Events
 
 | Event | Level | `error_code` | Fields |
 |---|---|---|---|
-| `inbox-key-recreate-refused` | WARN | `W_INBOX_KEY_RECREATE_REFUSED` | `agent`, `recover` (the command) |
+| `inbox-key-recreate-refused` | WARN | `W_INBOX_KEY_RECREATE_REFUSED` | `agent`, `recover` (the command); `why` (`signed` or `too-large`) when there was no marker |
 | `inbox-key-scan-refused` | WARN | `W_INBOX_KEY_SCAN_REFUSED` | `reason` (`too-large`), `file` (the file name), `bytes` (its size), `cap` (256 MiB) | an inbox or pull inbox over the scan cap, with no key and no marker, cannot be checked for signed records and is refused like a signed history (once per file state) |
 | `inbox-key-recreated` | INFO | none | `agent` |
 | `inbox-key-recovered` | INFO | none | `agent`, `inbox_bytes`, `pull_bytes` |
-| `inbox-key-unusable` | ERROR | `E_INBOX_KEY_UNUSABLE` | `error` ("inbox key removed; run `oss recover-key --agent NAME --yes`", with the agent named, when a reader hits it) |
+| `inbox-key-unusable` | ERROR | `E_INBOX_KEY_UNUSABLE` | `error` (one of the three texts above, with the agent named, when a reader hits it) |
 
 ## Gaps
 
